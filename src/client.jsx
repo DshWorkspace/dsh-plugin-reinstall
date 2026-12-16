@@ -1,20 +1,28 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { Button, IconRefreshOutlineRegular, Input, Modal, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-import { duplicateTarget, endpoint, localPackage, plugin } from './source.js'
+import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { duplicateTarget, localPackage, plugin } from './source.js'
+import { run } from './progress.js'
+import { ReinstallDialog } from './ReinstallDialog.jsx'
 
 export const inject = ['slots', 'locale', 'remoteAccess']
 const labels = {
   zh: {
-    close: '关闭', backup: '备份目录',
+    backup: '备份目录', view: '查看重装进度', result: '查看结果', hide: '在后台继续',
+    starting: '正在准备重装…', checking: '正在检查来源和安装包…', backingUp: '正在备份原安装…',
+    installing: '正在安装插件和依赖…', verifying: '正在核验安装文件…',
+    applying: '正在应用配置…', restoring: '正在恢复原安装…', waiting: '等待 pnpm 输出…',
     reinstall: '重装', running: '正在重装…', applied: '重装成功', disabled: '已重装，保持停用',
     restart: '已重装，重启 DSH 后生效', busy: '正在重装其他插件，请稍后重试',
     unchanged: '无法重装，原安装未改动', restored: '重装失败，已恢复原安装',
     recoveryFailed: '重装失败，未能完整恢复，请检查备份', error: '未能确认重装结果，请刷新插件列表',
   },
   en: {
-    close: 'Close', backup: 'Backup directory',
+    backup: 'Backup directory', view: 'View reinstall progress', result: 'View result', hide: 'Run in background',
+    starting: 'Preparing to reinstall…', checking: 'Checking the source and archive…', backingUp: 'Backing up the installation…',
+    installing: 'Installing the plugin and dependencies…', verifying: 'Verifying installed files…',
+    applying: 'Applying configuration…', restoring: 'Restoring the previous installation…', waiting: 'Waiting for pnpm output…',
     reinstall: 'Reinstall', running: 'Reinstalling…', applied: 'Reinstalled', disabled: 'Reinstalled and still disabled',
     restart: 'Reinstalled. Restart DSH to apply.', busy: 'Another reinstall is running. Try again later.',
     unchanged: 'Could not reinstall. Original installation unchanged.', restored: 'Reinstall failed. Original installation restored.',
@@ -22,28 +30,17 @@ const labels = {
   },
 }
 
-async function run(pkg, progress) {
-  if (progress.getSnapshot()?.status === 'running') return
-  const { name, source } = pkg
-  progress.set({ name, status: 'running' })
-  try {
-    const response = await fetch(new URL(endpoint.slice(1), document.baseURI), {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, source }),
-    })
-    progress.set({ name, ...await response.json() })
-  } catch (error) {
-    progress.set({ name, status: 'error', message: error.message })
-  }
-}
-
 function Reinstall({ pkg, progress, t, close }) {
-  const active = useSyncExternalStore(progress.subscribe, progress.getSnapshot)
+  const running = useSyncExternalStore(progress.subscribe, () => {
+    const task = progress.getSnapshot()
+    return task?.status === 'running' ? task.name : null
+  })
   return <Button size="sm" variant="outline" title={pkg.source.slice(5)}
     icon={close ? undefined : <IconRefreshOutlineRegular size={13} />}
-    disabled={active?.status === 'running'} onClick={() => {
+    disabled={running !== null && running !== pkg.name} onClick={() => {
       close?.()
       void run(pkg, progress)
-    }}>{t('reinstall')}</Button>
+    }}>{t(running === pkg.name ? 'view' : 'reinstall')}</Button>
 }
 
 function Detail({ subject, usePluginManager, ...props }) {
@@ -63,23 +60,12 @@ function FailureAction(props) {
   return group && createPortal(<Reinstall {...props} />, group)
 }
 
-function Overlay({ usePluginManager, progress, close, t }) {
+function Overlay({ usePluginManager, progress, close, t, managerText }) {
   const pkg = usePluginManager(state => duplicateTarget(state.install, state.packages))
-  const notice = useSyncExternalStore(progress.subscribe, progress.getSnapshot)
-  const running = notice?.status === 'running'
-  const ok = notice?.status === 'applied' || notice?.status === 'disabled'
-  if (notice?.backupPath) {
-    return <Modal open tone="warning" title={t('recoveryFailed')} closeLabel={t('close')}
-      onClose={() => progress.set(null)} description={notice.name}>
-      <Input aria-label={t('backup')} readOnly value={notice.backupPath} onFocus={event => event.target.select()} />
-      <p>{notice.message}</p>
-    </Modal>
-  }
+  const task = useSyncExternalStore(progress.subscribe, progress.getSnapshot)
   return <>
     {pkg && <FailureAction key={pkg.source} pkg={pkg} progress={progress} close={close} t={t} />}
-    {notice && <Toast key={notice.status} text={[notice.name, t(notice.status), notice.message].filter(Boolean).join(' · ')}
-      holdMs={running ? 600000 : ok ? 3000 : 10000} tone={ok ? 'success' : undefined}
-      onDone={() => { if (!running) progress.set(null) }} />}
+    {task && <ReinstallDialog task={task} progress={progress} t={t} managerText={managerText} />}
   </>
 }
 
@@ -92,13 +78,14 @@ export function apply(ctx) {
       const entry = ctx.slots.entries('main').find(item => item.options.key === 'plugins')
       const manager = entry?.inject()
       if (!manager?.hooks.pluginManager) return
+      const managerText = ctx.locale.bind('pluginManager')
       const inject = () => ({ hooks: { pluginManager: manager.hooks.pluginManager }, progress })
       yield ctx.slots.register({
         name: 'plugins.detail.actions', id: plugin, locale: plugin,
         inject,
       }, Detail)
       yield ctx.slots.register({
-        name: 'shell.overlay', id: plugin, locale: plugin, inject: () => ({ ...inject(), close: manager.closeInstall }),
+        name: 'shell.overlay', id: plugin, locale: plugin, inject: () => ({ ...inject(), close: manager.closeInstall, managerText }),
       }, Overlay)
     })
   })

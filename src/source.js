@@ -1,5 +1,6 @@
 export const plugin = 'dsh-plugin-reinstall'
 export const endpoint = '/api/' + plugin
+export const progressType = 'application/x-ndjson'
 
 /** Host 的 source 已按 Profile 展开为绝对路径，受保护的组合包不进入替换流程。 */
 export function localPackage(pkg) {

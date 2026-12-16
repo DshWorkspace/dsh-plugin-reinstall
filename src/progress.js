@@ -1,0 +1,45 @@
+import { endpoint, progressType } from './source.js'
+
+/** 进度行可能被网络拆分或合并。只有 Host 给出的最终状态才能确认结果，断流不代表完成。 */
+export async function readProgress(response, update) {
+  // 并发拒绝和未升级的 Host 仍返回单个 JSON 结果。
+  if (!response.headers.get('content-type')?.startsWith(progressType)) return response.json()
+  let pending = ''
+  let result
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    const lines = (pending + chunk).split('\n')
+    pending = lines.pop()
+    for (const line of lines) {
+      const event = JSON.parse(line)
+      // 读完响应再退出迭代，避免浏览器在收到结果行后主动取消尚未结束的请求。
+      if (event.status) result = event
+      else update(event)
+    }
+  }
+  return result ?? { status: 'error' }
+}
+
+/** 入口共用一份任务。隐藏期间继续读取进度，重新打开只改变可见性。 */
+export async function run(pkg, progress) {
+  const { name, source } = pkg
+  const active = progress.getSnapshot()
+  if (active?.status === 'running') {
+    if (active.name === name) progress.set({ ...active, hidden: false })
+    return
+  }
+  progress.set({ name, source, status: 'running', phase: 'starting' })
+  try {
+    const response = await fetch(new URL(endpoint.slice(1), document.baseURI), {
+      method: 'POST', headers: { 'content-type': 'application/json', accept: progressType },
+      body: JSON.stringify({ name, source }),
+    })
+    const result = await readProgress(response, ({ phase, log }) => {
+      const task = progress.getSnapshot()
+      if (phase) progress.set({ ...task, phase })
+      if (log) progress.set({ ...task, log: { ...log, output: (task.log?.output ?? '') + log.output } })
+    })
+    progress.set({ ...progress.getSnapshot(), ...result })
+  } catch (error) {
+    progress.set({ ...progress.getSnapshot(), status: 'error', message: error.message })
+  }
+}

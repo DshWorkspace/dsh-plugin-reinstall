@@ -19,6 +19,10 @@ export async function fixture(file, marker, { version = '1.0.0', packageName = n
   await writeFile(join(dir, 'cordis.patch.yml'), '- insert:\n    - id: ' + name + '\n      name: ' + name + '\n')
   await writeFile(join(dir, 'host.js'), `
     import { existsSync } from 'node:fs'
+    import { setTimeout } from 'node:timers/promises'
+    // 联调可暂缓模块加载，在 Host 尚未返回结果时操作真实进度弹框。
+    const limit = Date.now() + 15000
+    while (existsSync(process.env.DSH_HOME + '/hold-startup') && Date.now() < limit) await setTimeout(30)
     export const inject = ['connection']
     export function apply(ctx) {
       ${fail ? 'throw new Error("sample startup failure")' : ''}

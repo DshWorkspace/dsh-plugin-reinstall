@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
 import pkg from '../package.json' with { type: 'json' }
+import { endpoint, progressType } from '../src/source.js'
 import { dependency, fixture, name, path } from './fixture.mjs'
 
 const root = resolve(import.meta.dirname, '..')
@@ -16,17 +17,18 @@ process.env.TMPDIR = runtime
 const home = await mkdtemp(join(runtime, 'web-'))
 const env = { ...process.env, HOME: home, TMPDIR: home, DSH_HOME: home, CODEX_HOME: join(home, 'codex'),
   XDG_CACHE_HOME: join(home, '.cache'), XDG_DATA_HOME: join(home, '.local'), PNPM_HOME: join(home, 'pnpm'),
-  DEEPSEEK_API_KEY: 'test', DEEPSEEK_BASE_URL: 'http://127.0.0.1:9' }
+  CI: '1', DEEPSEEK_API_KEY: 'test', DEEPSEEK_BASE_URL: 'http://127.0.0.1:9' }
 const dsh = env.DSH_BIN ?? 'dsh'
 const profile = join(home, 'profiles/web')
 const archive = join(home, '测试 package.tgz')
 const artifact = join(root, 'artifacts', pkg.name + '-' + pkg.version + '.tgz')
 const manifest = async () => JSON.parse(await readFile(join(profile, 'package.json')))
-const endpoint = '/api/dsh-plugin-reinstall'
 let host, exited, browser, page
 const errors = []
 const button = label => page.getByRole('button', { name: label, exact: true })
 const card = () => page.locator('[data-plugin-package="' + name + '"]')
+// 窄屏收起的侧栏也有 dialog 角色，只有打开的模态弹框拥有 aria-modal。
+const dialog = () => page.locator('[role="dialog"][aria-modal="true"]')
 
 async function start(locale = 'en-US') {
   host = spawn(dsh, ['web', '--no-open', '--host', '127.0.0.1', '--port', '0'], {
@@ -64,14 +66,25 @@ async function check(marker, client = marker) {
   await page.waitForFunction(text => document.body.textContent.includes('client-' + text), client)
 }
 
-async function reinstall(label = 'Reinstall') {
+async function begin(label = 'Reinstall') {
   const [request] = await Promise.all([
     page.waitForRequest(r => r.url().endsWith(endpoint)), button(label).click(),
   ])
   const response = await request.response()
-  const result = await response.json()
-  console.log(result.status, result.message?.slice(0, 120) ?? '')
-  return result
+  assert.equal(response.headers()['content-type'].split(';')[0], progressType)
+  return request
+}
+
+/** 浏览器可能在消费流后释放响应体，直接验证弹框里可见的结果和原因。 */
+async function finish(title = 'Reinstalled', diagnostic) {
+  await dialog().getByText(title, { exact: true }).waitFor()
+  if (diagnostic) await dialog().getByText(diagnostic).waitFor()
+  await dialog().getByRole('button', { name: /^(Done|完成)$/ }).click()
+}
+
+async function reinstall(title, diagnostic) {
+  await begin()
+  await finish(title, diagnostic)
 }
 
 try {
@@ -102,14 +115,31 @@ try {
   await page.locator('[data-plugin-detail="' + name + '"]').waitFor()
   await fixture(archive, 'second')
   assert.equal(await button('Reinstall').count(), 1, '插件详情应提供重装')
-  const request = page.waitForRequest(r => r.url().endsWith(endpoint))
-  const first = reinstall()
+  const hold = join(home, 'hold-startup')
+  await writeFile(hold, '')
+  const requests = []
+  const track = request => { if (request.url().endsWith(endpoint)) requests.push(request) }
+  page.on('request', track)
+  const first = await begin()
+  await dialog().getByText('Installing the plugin and dependencies…').waitFor()
+  await dialog().getByText(archive, { exact: true }).waitFor()
   const concurrent = await page.evaluate(async ({ url, body }) => {
     const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
     return response.status
-  }, { url: endpoint, body: (await request).postData() })
+  }, { url: endpoint, body: first.postData() })
   assert.equal(concurrent, 409)
-  assert.equal((await first).status, 'applied')
+  await button('Show install details').click()
+  await dialog().getByText('Applying configuration…').waitFor()
+  await dialog().getByText(/pnpm add/).first().waitFor()
+  await page.keyboard.press('Escape')
+  await dialog().waitFor({ state: 'hidden' })
+  await button('View reinstall progress').click()
+  await dialog().getByText('Applying configuration…').waitFor()
+  await button('Hide install details').waitFor()
+  await rm(hold)
+  await finish()
+  page.off('request', track)
+  assert.equal(requests.length, 2, '重新查看不应产生第三个请求')
   await check('second')
   assert.equal((await stat(untouched)).ctimeMs, originalClient.ctimeMs, '备份不应让 DSH 热重载其他插件')
   assert.deepEqual(await manifest(), before)
@@ -125,7 +155,13 @@ try {
   await button('Retry').waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   await fixture(archive, 'third')
-  assert.equal((await reinstall()).status, 'applied')
+  await begin()
+  await dialog().getByText('Installing the plugin and dependencies…').waitFor()
+  assert.equal(await dialog().count(), 1)
+  await button('Show install details').click()
+  await dialog().getByText('Reinstalled', { exact: true }).waitFor()
+  assert.ok(await dialog().evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+  await finish()
   await check('third')
   assert.deepEqual(await manifest(), before)
   await page.setViewportSize({ width: 1320, height: 900 })
@@ -139,16 +175,14 @@ try {
     () => fixture(archive, 'wrong', { packageName: 'another-package' }),
   ]) {
     await invalid()
-    assert.equal((await reinstall()).status, 'unchanged')
+    await reinstall('Could not reinstall. Original installation unchanged.')
     await check('third')
   }
   await fixture(archive, 'invalid', { dependencies: { missing: 'file:./unavailable.tgz' } })
-  const failed = await reinstall()
-  assert.equal(failed.status, 'restored')
-  assert.match(failed.message, /unavailable\.tgz/)
+  await reinstall('Reinstall failed. Original installation restored.', /unavailable\.tgz/)
   await check('third')
   await fixture(archive, 'broken', { fail: true })
-  assert.equal((await reinstall()).status, 'restored')
+  await reinstall('Reinstall failed. Original installation restored.')
   await check('third')
   assert.deepEqual(await manifest(), before)
   assert.equal((await stat(untouched)).ctimeMs, originalClient.ctimeMs, '回退不应让 DSH 热重载其他插件')
@@ -156,15 +190,20 @@ try {
 
   const dep = join(profile, 'node_modules/sample-dependency/package.json')
   await fixture(archive, 'deps', { dependencies: await dependency(home) })
-  assert.equal((await reinstall()).status, 'applied')
+  await begin()
+  await button('Run in background').click()
+  await button('View result').waitFor()
+  assert.equal(await dialog().count(), 0)
+  await button('View result').click()
+  await finish()
   assert.equal(JSON.parse(await readFile(dep)).name, 'sample-dependency')
   await check('deps')
   await fixture(archive, 'last', { version: '1.1.0' })
-  assert.equal((await reinstall()).status, 'applied')
+  await reinstall()
   await assert.rejects(readFile(dep), { code: 'ENOENT' })
   await check('last')
   await fixture(archive, 'last', { version: '1.1.0', client: 'ui-only' })
-  assert.equal((await reinstall()).status, 'applied')
+  await reinstall()
   await check('last', 'ui-only')
   await stop()
   await start('zh-CN')
@@ -174,7 +213,8 @@ try {
   const disabled = await manifest()
   await card().locator('button').first().click()
   await fixture(archive, 'off')
-  assert.equal((await reinstall('重装')).status, 'disabled')
+  await begin('重装')
+  await finish('已重装，保持停用')
   assert.deepEqual(await manifest(), disabled)
   assert.equal(await page.evaluate(async path => (await fetch(path)).status, path), 404)
   assert.equal(await readFile(patch, 'utf8'), initialPatch)
@@ -190,14 +230,16 @@ try {
   // 同时阻止旧版启动。此时应保留备份，不能把恢复文件等同于恢复服务。
   await writeFile(join(home, 'blocked'), '')
   await fixture(archive, 'broken-again', { fail: true })
-  const recovery = await reinstall('重装')
-  assert.equal(recovery.status, 'recoveryFailed')
-  const dialog = page.getByRole('dialog')
-  const location = dialog.getByRole('textbox', { name: '备份目录' })
-  assert.equal(await location.inputValue(), recovery.backupPath)
+  await begin('重装')
+  await dialog().getByText('正在安装插件和依赖…').waitFor()
+  await page.keyboard.press('Escape')
+  await dialog().getByText('重装失败，未能完整恢复，请检查备份').waitFor()
+  const location = dialog().getByRole('textbox', { name: '备份目录' })
+  const backupPath = await location.inputValue()
+  assert.ok(backupPath.startsWith(join(profile, '.plugin-manager', 'reinstall-')))
   await location.focus()
-  assert.equal(await location.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), recovery.backupPath)
-  const saved = join(recovery.backupPath, 'node_modules', name, 'host.js')
+  assert.equal(await location.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), backupPath)
+  const saved = join(backupPath, 'node_modules', name, 'host.js')
   assert.deepEqual(await readFile(saved), await readFile(join(profile, 'node_modules', name, 'host.js')))
   assert.deepEqual(errors, [])
   console.log('旧版本也无法启动时保留备份并显示恢复位置')
