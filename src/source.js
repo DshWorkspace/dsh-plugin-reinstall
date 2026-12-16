@@ -5,14 +5,19 @@ export const progressType = 'application/x-ndjson'
 /** Host 的 source 已按 Profile 展开为绝对路径，受保护的组合包不进入替换流程。 */
 export function localPackage(pkg) {
   return pkg?.installed && pkg.availability === 'profile' && pkg.removable && !pkg.readOnlyReason
-    && pkg.name !== plugin && pkg.source?.startsWith('file:') && /\.tgz$/i.test(pkg.source)
+    && pkg.name !== plugin && pkg.source?.startsWith('file:') && /\.(?:tgz|tar\.gz)$/i.test(pkg.source)
+}
+
+/** 文件入口和安装失败弹框都只接管唯一匹配的来源，不能用文件名猜测包名。 */
+export function localTarget(path, packages) {
+  const source = 'file:' + path.replace(/^file:/, '')
+  const matches = packages.filter(pkg => pkg.source === source)
+  if (matches.length === 1 && localPackage(matches[0])) return matches[0]
 }
 
 /** 只认管理器实际提交的来源和结构化错误，避免其他安装失败误触发。 */
 export function duplicateTarget(install, packages) {
   if (!install.open || install.phase !== 'failed' || install.failure?.error?.code !== 'already-installed'
     || install.subject?.kind !== 'tarball') return
-  const path = install.subject.spec.replace(/^file:/, '')
-  const matches = packages.filter(pkg => pkg.source === 'file:' + path)
-  if (matches.length === 1 && localPackage(matches[0])) return matches[0]
+  return localTarget(install.subject.spec, packages)
 }

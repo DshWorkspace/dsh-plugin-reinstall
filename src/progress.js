@@ -19,14 +19,20 @@ export async function readProgress(response, update) {
   return result ?? { status: 'error' }
 }
 
-/** 入口共用一份任务。隐藏期间继续读取进度，重新打开只改变可见性。 */
-export async function run(pkg, progress) {
-  const { name, source } = pkg
+/** 各入口共用一份任务。后台重装时再次安装只展示当前任务，避免并发修改 Profile。
+ * 没有任务也没有匹配的包时，返回 false 让调用方打开原生向导。 */
+export function run(pkg, progress) {
   const active = progress.getSnapshot()
   if (active?.status === 'running') {
-    if (active.name === name) progress.set({ ...active, hidden: false })
-    return
+    progress.set({ ...active, hidden: false })
+    return true
   }
+  if (!pkg) return false
+  void start(pkg, progress)
+  return true
+}
+
+async function start({ name, source }, progress) {
   progress.set({ name, source, status: 'running', phase: 'starting' })
   try {
     const response = await fetch(new URL(endpoint.slice(1), document.baseURI), {

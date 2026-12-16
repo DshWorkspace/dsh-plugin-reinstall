@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readProgress } from '../src/progress.js'
+import { readProgress, run } from '../src/progress.js'
 import { progressType } from '../src/source.js'
 
 const headers = { 'content-type': progressType + '; charset=utf-8' }
+
+test('文件入口在空闲时放行新包，后台重装时优先显示已有任务', () => {
+  let task = null
+  const progress = { getSnapshot: () => task, set: value => { task = value } }
+  assert.equal(run(undefined, progress), false)
+  assert.equal(task, null)
+  const current = { status: 'running', name: 'demo', phase: 'verifying', hidden: true }
+  task = current
+  assert.equal(run({ name: 'other', source: 'file:/other.tgz' }, progress), true)
+  assert.deepEqual(task, { ...current, hidden: false })
+})
 
 test('阶段先于结果到达，分片穿过中文字符时保留整段日志', async () => {
   const stream = new TransformStream()

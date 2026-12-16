@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { duplicateTarget, localPackage } from '../src/source.js'
+import { duplicateTarget, localPackage, localTarget } from '../src/source.js'
 
 const target = { name: 'example', installed: true, availability: 'profile', removable: true, source: 'file:/build/example.tgz' }
 const install = { phase: 'failed', open: true, subject: { spec: '/build/example.tgz', kind: 'tarball' },
@@ -17,11 +17,22 @@ test('重复安装按来源匹配，忽略同名文件、其他错误、已关�
   assert.equal(duplicateTarget({ ...install, failure: { error: { code: 'permission' } } }, [target]), undefined)
 })
 
+test('文件入口和重复安装弹框都识别带空格的 .tar.gz 来源，保留原路径和启停状态', () => {
+  const path = '/out/测试 包.TAR.GZ'
+  const pkg = { ...target, enabled: false, source: 'file:' + path }
+  assert.equal(localTarget(path, [pkg]), pkg)
+  assert.equal(duplicateTarget({ ...install, subject: { kind: 'tarball', spec: path } }, [pkg]), pkg)
+  assert.equal(localTarget('/other/测试 包.TAR.GZ', [pkg]), undefined)
+  assert.equal(localTarget(path, [pkg, { ...pkg, name: 'other' }]), undefined)
+  assert.equal(localTarget(path, [{ ...pkg, readOnlyReason: 'management-required' }]), undefined)
+})
+
 test('只允许重装可管理的本地压缩包', () => {
   assert.ok(localPackage(target))
   for (const change of [{ name: 'dsh-plugin-reinstall' }, { installed: false }, { readOnlyReason: 'management-required' },
     { availability: 'installation' }, { removable: false }, { source: 'https://example.org/example.tgz' },
-    { source: 'file:/dir' }, { source: 'link:/dir' }, { source: 'example@latest' }]) {
+    { source: 'file:/dir' }, { source: 'link:/dir' }, { source: 'example@latest' },
+    { source: 'file:/build/example.tar.gz.bak' }, { source: 'file:/build/example.tar' }]) {
     assert.ok(!localPackage({ ...target, ...change }))
   }
 })

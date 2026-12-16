@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import { duplicateTarget, localPackage, plugin } from './source.js'
+import { duplicateTarget, localPackage, localTarget, plugin } from './source.js'
 import { run } from './progress.js'
 import { ReinstallDialog } from './ReinstallDialog.jsx'
 
@@ -39,7 +39,7 @@ function Reinstall({ pkg, progress, t, close }) {
     icon={close ? undefined : <IconRefreshOutlineRegular size={13} />}
     disabled={running !== null && running !== pkg.name} onClick={() => {
       close?.()
-      void run(pkg, progress)
+      run(pkg, progress)
     }}>{t(running === pkg.name ? 'view' : 'reinstall')}</Button>
 }
 
@@ -69,7 +69,7 @@ function Overlay({ usePluginManager, progress, close, t, managerText }) {
   </>
 }
 
-/** 两个入口订阅同一个管理页快照，停用时由 Cordis 一并释放。 */
+/** 各入口共用同一份进度，权限撤销或停用时由 Cordis 一并释放。 */
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(plugin, labels))
   const progress = createSnapshotStore(null)
@@ -87,6 +87,13 @@ export function apply(ctx) {
       yield ctx.slots.register({
         name: 'shell.overlay', id: plugin, locale: plugin, inject: () => ({ ...inject(), close: manager.closeInstall, managerText }),
       }, Overlay)
+      yield ctx.reflect.provide('pluginReinstall', {
+        /** 用户主动安装时传入 Host 路径和当前 Profile 的 listBundles 结果。
+         * 返回 true 表示已接管，最终结果由进度弹框报告，调用方不再提交普通安装。 */
+        tryReinstall(path, packages) {
+          return run(localTarget(path, packages), progress)
+        },
+      })
     })
   })
 }
