@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-plugin-reinstall
+      name: dsh-plugin-reinstall

@@ -1,0 +1,53 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { create } from 'tar'
+
+export const name = 'dsh-example-sample'
+export const path = '/api/reinstall-sample'
+
+/** 使用 npm 的 package/ 归档布局。标记同时由实际 Host 路由和 Web 插槽提供。 */
+export async function fixture(file, marker, { version = '1.0.0', packageName = name, dependencies, fail = false, client = marker } = {}) {
+  const cwd = file + '.contents'
+  const dir = join(cwd, 'package')
+  await mkdir(dir, { recursive: true })
+  const manifest = {
+    name: packageName, version, type: 'module', dependencies,
+    exports: { '.': './host.js', './client': './client.js', './package.json': './package.json' },
+    dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web' } },
+  }
+  await writeFile(join(dir, 'package.json'), JSON.stringify(manifest))
+  await writeFile(join(dir, 'cordis.patch.yml'), '- insert:\n    - id: ' + name + '\n      name: ' + name + '\n')
+  await writeFile(join(dir, 'host.js'), `
+    import { existsSync } from 'node:fs'
+    export const inject = ['connection']
+    export function apply(ctx) {
+      ${fail ? 'throw new Error("sample startup failure")' : ''}
+      if (existsSync(process.env.DSH_HOME + '/blocked')) throw new Error('old version cannot start')
+      ctx.effect(() => ctx.connection.fetch.register({
+        path: '${path}', methods: ['GET'], requestBody: 'buffered',
+        async fetch() { return new Response('${marker}') }
+      }))
+    }
+  `)
+  await writeFile(join(dir, 'client.js'), `
+    window.__ModuleLoader__.load({ id: '${name}', factory: () => ({
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay', id: '${name}'
+        }, () => 'client-${client}'))
+      }
+    }) })
+  `)
+  await create({ cwd, file, gzip: true }, ['package'])
+}
+
+/** 在离线环境中真实增删一项依赖，不依赖公开注册表的发布状态。 */
+export async function dependency(home) {
+  const dir = join(home, 'package')
+  await mkdir(dir)
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'sample-dependency', version: '1.0.0' }))
+  const file = join(home, 'dep.tgz')
+  await create({ cwd: home, file, gzip: true }, ['package'])
+  return { 'sample-dependency': 'file:' + file }
+}

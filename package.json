@@ -1,0 +1,33 @@
+{
+  "name": "dsh-plugin-reinstall",
+  "version": "0.1.0",
+  "description": "从原本地压缩包重装 DeepSeek Harness Web 插件",
+  "type": "module",
+  "exports": {
+    ".": "./dist/host.mjs",
+    "./client": "./dist/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": ["dist/", "cordis.patch.yml", "manual/"],
+  "keywords": ["dsh-plugin", "deepseek-harness"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "external": ["react", "react-dom", "react/jsx-runtime", "@deepseek-ai/dsh-client-store", "@deepseek-ai/dsh-client-ui-primitives"]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:web": "node test/web.mjs",
+    "prepack": "npm run build",
+    "package:plugin": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.4",
+    "playwright-core": "1.64.1",
+    "tar": "7.5.24"
+  }
+}
