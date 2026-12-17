@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lingsamuel/dsh-plugin-reinstall.git"
+    "url": "git+https://github.com/DshWorkspace/dsh-plugin-reinstall.git"
   },
   "description": "从原本地压缩包重装 DeepSeek Harness Web 插件",
   "type": "module",
