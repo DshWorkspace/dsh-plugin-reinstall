@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 26 26" role="img" aria-labelledby="title">
+  <title id="title">DSH Plugin Reinstall</title>
+  <style>
+    :root { color: #15171c }
+    .accent { color: #315efb }
+    @media (prefers-color-scheme: dark) {
+      :root { color: #f4f5f7 }
+      .accent { color: #7ea5ff }
+    }
+  </style>
+  <path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"
+        d="M22.45 12.35A9.6 9.6 0 1 1 20 6.55M20.2 2.65v4.2h-4.2"/>
+  <g class="accent" fill="currentColor">
+    <path d="m8.55 10.2 3.9-2.24a1.1 1.1 0 0 1 1.1 0l3.9 2.24L13 12.73Z"/>
+    <path d="m8 11.53 4.28 2.45v5.04l-3.73-2.15A1.1 1.1 0 0 1 8 15.92Zm10 0-4.28 2.45v5.04l3.73-2.15a1.1 1.1 0 0 0 .55-.95Z"/>
+  </g>
+</svg>

@@ -1,4 +1,4 @@
-# DSH 本地插件重装
+# <img src="assets/plugin-reinstall-icon.svg" width="30" height="30" alt=""> DSH 本地插件重装
 
 覆盖原来的本地 `.tgz` 或 `.tar.gz`，在 DSH Web 的插件详情页点「重装」。版本号可以不变。重复添加同一路径时，也可以在「重试」旁直接重装。
 

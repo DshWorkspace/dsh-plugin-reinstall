@@ -1,6 +1,7 @@
 {
   "name": "dsh-plugin-reinstall",
   "version": "0.2.0",
+  "icon": "./assets/plugin-reinstall-icon.svg",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DshWorkspace/dsh-plugin-reinstall.git"
@@ -13,7 +14,7 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["dist/", "cordis.patch.yml", "manual/"],
+  "files": ["assets/plugin-reinstall-icon.svg", "dist/", "cordis.patch.yml", "manual/"],
   "keywords": ["dsh-plugin", "deepseek-harness"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
