@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-reinstall",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "icon": "./assets/plugin-reinstall-icon.svg",
   "repository": {
     "type": "git",

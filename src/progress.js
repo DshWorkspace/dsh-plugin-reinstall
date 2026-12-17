@@ -42,7 +42,13 @@ async function start({ name, source }, progress) {
     const result = await readProgress(response, ({ phase, log }) => {
       const task = progress.getSnapshot()
       if (phase) progress.set({ ...task, phase })
-      if (log) progress.set({ ...task, log: { ...log, output: (task.log?.output ?? '') + log.output } })
+      if (log) {
+        // 分开保留安装和恢复的命令、输出与退出码。
+        const logs = [...(task.logs ?? [])]
+        const previous = logs.at(-1)?.command === log.command ? logs.pop() : undefined
+        logs.push({ ...log, output: (previous?.output ?? '') + log.output })
+        progress.set({ ...task, logs })
+      }
     })
     progress.set({ ...progress.getSnapshot(), ...result })
   } catch (error) {

@@ -10,7 +10,7 @@ function applyFiles(manager, name, enabled) {
 }
 
 /** 同一 Host 上的普通安装也会发出日志。只转发本次请求的输出。 */
-async function installArchive(ctx, file, expected, report) {
+async function runPnpm(ctx, args, report, expected) {
   const requestId = randomUUID()
   const stop = report && ctx.on('plugin-manager/install-log', chunk => {
     if (chunk.requestId !== requestId) return
@@ -18,7 +18,12 @@ async function installArchive(ctx, file, expected, report) {
     report({ log: { command: argv.join(' '), cwd, output: text, exitCode } })
   })
   try {
-    return await ctx.pluginManager.runPnpm(['add', file], undefined, requestId, expected)
+    const run = await ctx.pluginManager.runPnpm(args, undefined, requestId, expected)
+    if (run.exitCode !== 0 || run.timedOut) {
+      // DSH 对找不到的本地依赖可能只报告 unknown，保留 pnpm 原因供开发者定位。
+      const diagnostic = run.output.split(/\r?\n/).find(line => /^\[E|^.*ERR_PNPM|^dsh: installation rejected/.test(line))
+      throw new Error(diagnostic ?? run.unmet ?? run.kind ?? run.logPath)
+    }
   } finally {
     stop?.()
   }
@@ -43,12 +48,7 @@ export async function reinstall(ctx, name, source, report) {
     let applying = false
     try {
       report?.({ phase: 'installing' })
-      const run = await installArchive(ctx, file, archive.expected, report)
-      if (run.exitCode !== 0 || run.timedOut) {
-        // DSH 对找不到的本地依赖可能只报告 unknown，保留 pnpm 原因供开发者定位。
-        const diagnostic = run.output.split(/\r?\n/).find(line => /^\[E|^.*ERR_PNPM|^dsh: installation rejected/.test(line))
-        throw new Error(diagnostic ?? run.unmet ?? run.kind ?? run.logPath)
-      }
+      await runPnpm(ctx, ['add', file], report, archive.expected)
       report?.({ phase: 'verifying' })
       await archive.verify(saved.target)
       const [installed] = await manager.listBundles({ names: [name] })
@@ -65,6 +65,9 @@ export async function reinstall(ctx, name, source, report) {
       try {
         report?.({ phase: 'restoring' })
         await saved.restore()
+        // 先放回旧包，再按原锁文件恢复依赖。仅凭清单会重新解析已被覆盖的本地归档。
+        if (!saved.hasLockfile) throw new Error('Cannot restore dependencies without the original pnpm-lock.yaml')
+        await runPnpm(ctx, ['install', '--frozen-lockfile'], report)
         if (applying) {
           const recovery = await applyFiles(manager, name, enabled)
           if (recovery.restartReason) throw new Error(recovery.restartReason)

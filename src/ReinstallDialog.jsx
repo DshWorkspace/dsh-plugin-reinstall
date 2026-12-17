@@ -23,7 +23,7 @@ function terminalLabels(text) {
 /** 沿用安装向导的布局与原生控件。重装有独立的回退流程，关闭弹框不会取消 Host 的操作。 */
 export function ReinstallDialog({ task, progress, t, managerText }) {
   const [expanded, setExpanded] = useState(false)
-  const { name, source, log, status, version, message, backupPath } = task
+  const { name, source, logs = [], status, version, message, backupPath } = task
   const running = status === 'running'
   const ok = status === 'applied' || status === 'disabled'
   const title = t(status)
@@ -63,18 +63,19 @@ export function ReinstallDialog({ task, progress, t, managerText }) {
           {t('backup')}
           <Input aria-label={t('backup')} readOnly value={backupPath} onFocus={event => event.target.select()} />
         </label>}
-        {(running || log) && <div className={css.wizardFoot}>
+        {(running || logs.length > 0) && <div className={css.wizardFoot}>
           <button type="button" className={css.detailsToggle} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             {managerText(expanded ? 'installDetailsHide' : 'installDetailsShow')}
             <IconChevronDownOutlineRegular className={css.detailsChevron} />
           </button>
           {running && <Button size="sm" variant="outline" className={css.footAction} onClick={close}>{action}</Button>}
         </div>}
-        {expanded && (log ? <div className={css.detailsBody}>
-          <p className={css.installLocation}>{managerText('installLocation', { dir: log.cwd })}</p>
-          <TerminalBlock command={log.command} output={log.output} exitCode={running ? log.exitCode : log.exitCode ?? null}
+        {expanded && (logs.length ? <div className={css.detailsBody}>
+          <p className={css.installLocation}>{managerText('installLocation', { dir: logs[0].cwd })}</p>
+          {logs.map(log => <TerminalBlock key={log.command} command={log.command} output={log.output}
+            exitCode={running ? log.exitCode : log.exitCode ?? null}
             running={running && log.exitCode === undefined} maxLines={12} className={css.terminal}
-            labels={terminalLabels(managerText)} />
+            labels={terminalLabels(managerText)} />)}
         </div> : running && <p className={css.installLocation}>{t('waiting')}</p>)}
       </div>
       {!running && <Button variant="primary" className={css.wide} onClick={close}>{action}</Button>}

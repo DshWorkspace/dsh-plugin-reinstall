@@ -27,4 +27,4 @@
 
 - 在仓库根目录执行 `npm ci`、`npm test`、`npm run package:plugin`。设置 `DSH_BIN` 指向对应的 DSH CLI，`CHROMIUM_BIN` 指向 Chromium 可执行文件，运行 `npm run test:web`。测试要求 pnpm 在 PATH 中，使用独立的 Home、Profile 和回环端口，退出后清理。
 - DSH 0.3.0-rc.2 的 `pluginManager` 提供原生操作，但部分方法属于其内部实现。升级 DSH 时核对 `change`、`runPnpm`、配置队列和恢复文件接口，以及管理页 `hooks.pluginManager` 和失败向导操作组。重装仅接受 Connection 所有者对已登记来源发出的请求。
-- 测试发现硬链接快照会改变无关插件客户端的 ctime，DSH 据此判定需要重载。改用文件系统支持时的写时复制，其他情况复制文件。回退时保留未改变的安装文件。短期占用取决于当前 Profile 的依赖大小。
+- 硬链接快照会改变无关插件客户端的 ctime，DSH 据此判定需要重载。全量复制也会使备份开销随整个 Profile 增长。改为只暂存目标插件和 DSH 原生恢复文件。实测回退时须先放回旧插件再用原锁文件安装依赖，否则 pnpm 可能读取已被覆盖的归档并因完整性校验失败而中止。
