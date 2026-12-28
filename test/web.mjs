@@ -25,8 +25,9 @@ const artifact = join(root, 'artifacts', pkg.name + '-' + pkg.version + '.tgz')
 const manifest = async () => JSON.parse(await readFile(join(profile, 'package.json')))
 let host, exited, browser, page
 const errors = []
-const button = label => page.getByRole('button', { name: label, exact: true })
+const button = (label, scope = page) => scope.getByRole('button', { name: label, exact: true })
 const card = () => page.locator('[data-plugin-package="' + name + '"]')
+const detail = () => page.locator('[data-plugin-detail="' + name + '"]')
 // 窄屏收起的侧栏也有 dialog 角色，只有打开的模态弹框拥有 aria-modal。
 const dialog = () => page.locator('[role="dialog"][aria-modal="true"]')
 
@@ -66,9 +67,15 @@ async function check(marker, client = marker) {
   await page.waitForFunction(text => document.body.textContent.includes('client-' + text), client)
 }
 
-async function begin(label = 'Reinstall') {
+async function openDetail() {
+  await card().locator('button').first().click()
+  await detail().waitFor()
+}
+
+// 双栏布局下，失败向导和背景详情页可以同时有「重装」。
+async function begin(label = 'Reinstall', scope = detail()) {
   const [request] = await Promise.all([
-    page.waitForRequest(r => r.url().endsWith(endpoint)), button(label).click(),
+    page.waitForRequest(r => r.url().endsWith(endpoint)), button(label, scope).click(),
   ])
   const response = await request.response()
   assert.equal(response.headers()['content-type'].split(';')[0], progressType)
@@ -114,8 +121,7 @@ try {
   const originalPlugin = await stat(join(profile, 'node_modules', name))
   const managerDir = join(profile, '.plugin-manager')
   const backups = async () => (await readdir(managerDir)).filter(file => file.startsWith('reinstall-'))
-  await card().locator('button').first().click()
-  await page.locator('[data-plugin-detail="' + name + '"]').waitFor()
+  await openDetail()
   await fixture(archive, 'second')
   assert.equal(await button('Reinstall').count(), 1, '插件详情应提供重装')
   const hold = join(home, 'hold-startup')
@@ -155,17 +161,17 @@ try {
   assert.deepEqual(await manifest(), before)
   console.log('详情页同路径同版本替换通过')
 
-  await button('Back to plugins').click()
+  if (!await button('Add plugin').isVisible()) await button('Back to plugins').click()
   await button('Add plugin').click()
   await page.getByRole('textbox', { name: 'Package name or address' }).fill(archive)
   await button('Install').click()
   await button('Retry').waitFor()
-  await button('Reinstall').waitFor()
+  await button('Reinstall', dialog()).waitFor()
   await button('Retry').click()
   await button('Retry').waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
   await fixture(archive, 'third')
-  await begin()
+  await begin('Reinstall', dialog())
   await dialog().getByText('Installing the plugin and dependencies…').waitFor()
   assert.equal(await dialog().count(), 1)
   await button('Show install details').click()
@@ -177,7 +183,7 @@ try {
   await page.setViewportSize({ width: 1320, height: 900 })
   console.log('原生重试和窄屏弹框重装通过')
 
-  await card().locator('button').first().click()
+  await openDetail()
   await button('Reinstall').waitFor()
   for (const invalid of [
     () => rm(archive),
@@ -191,6 +197,9 @@ try {
   await fixture(archive, 'invalid', { dependencies: { missing: 'file:./unavailable.tgz' } })
   await reinstall('Reinstall failed. Original installation restored.', /unavailable\.tgz/)
   await check('third')
+  await fixture(archive, 'incompatible', { engines: { dsh: '>=99.0.0' } })
+  await reinstall('Reinstall failed. Original installation restored.', /engines\.dsh/)
+  await check('third')
   const dep = join(profile, 'node_modules/sample-dependency/package.json')
   const dependencies = await dependency(home)
   await fixture(archive, 'broken', { fail: true, dependencies })
@@ -199,10 +208,12 @@ try {
   await check('third')
   assert.deepEqual(await manifest(), before)
   assert.equal((await stat(untouched)).ctimeMs, originalClient.ctimeMs, '回退不应让 DSH 热重载其他插件')
-  console.log('错误来源、安装失败和启动失败回退通过')
+  console.log('错误来源、兼容性拒绝、安装失败和启动失败回退通过')
 
   await fixture(archive, 'deps', { dependencies })
-  await begin()
+  const tryFile = file => page.evaluate(path => window.tryReinstallFile(path), file)
+  assert.equal(await tryFile(artifact), false)
+  assert.equal(await tryFile(archive), true)
   await button('Run in background').click()
   await button('View result').waitFor()
   assert.equal(await dialog().count(), 0)
@@ -210,6 +221,7 @@ try {
   await finish()
   assert.equal(JSON.parse(await readFile(dep)).name, 'sample-dependency')
   await check('deps')
+  console.log('文件增强对接和后台重装通过')
   const lock = join(profile, 'pnpm-lock.yaml')
   const oldLock = await readFile(lock)
   await fixture(archive, 'broken-update', { version: '1.1.0', fail: true })
@@ -237,10 +249,11 @@ try {
   await stop()
   await start('zh-CN')
   await check('last', 'ui-only')
-  await card().getByRole('switch').click()
-  await page.locator('[data-plugin-status="disabled"][data-plugin-package="' + name + '"]').waitFor()
+  await openDetail()
+  const toggle = checked => detail().getByRole('switch', { name: '启用 ' + name, exact: true, checked })
+  await toggle(true).click()
+  await toggle(false).waitFor()
   const disabled = await manifest()
-  await card().locator('button').first().click()
   await fixture(archive, 'off')
   await begin('重装')
   await finish('已重装，保持停用')
@@ -251,11 +264,9 @@ try {
   console.log('跨版本、重启、中文停用重装和数据保留通过')
 
   assert.deepEqual(await backups(), [])
-  await button('返回插件').click()
-  await card().getByRole('switch').click()
-  await page.locator('[data-plugin-status="running"][data-plugin-package="' + name + '"]').waitFor()
+  await toggle(false).click()
+  await toggle(true).waitFor()
   await check('off')
-  await card().locator('button').first().click()
   // 同时阻止旧版启动。此时应保留备份，不能把恢复文件等同于恢复服务。
   await writeFile(join(home, 'blocked'), '')
   await fixture(archive, 'broken-again', { fail: true })

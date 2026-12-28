@@ -6,12 +6,12 @@ export const name = 'dsh-example-sample'
 export const path = '/api/reinstall-sample'
 
 /** 使用 npm 的 package/ 归档布局。标记同时由实际 Host 路由和 Web 插槽提供。 */
-export async function fixture(file, marker, { version = '1.0.0', packageName = name, dependencies, fail = false, client = marker } = {}) {
+export async function fixture(file, marker, { version = '1.0.0', packageName = name, dependencies, engines, fail = false, client = marker } = {}) {
   const cwd = file + '.contents'
   const dir = join(cwd, 'package')
   await mkdir(dir, { recursive: true })
   const manifest = {
-    name: packageName, version, type: 'module', dependencies,
+    name: packageName, version, type: 'module', dependencies, engines,
     exports: { '.': './host.js', './client': './client.js', './package.json': './package.json' },
     dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web' } },
   }
@@ -35,8 +35,17 @@ export async function fixture(file, marker, { version = '1.0.0', packageName = n
   `)
   await writeFile(join(dir, 'client.js'), `
     window.__ModuleLoader__.load({ id: '${name}', factory: () => ({
-      inject: ['slots'],
+      inject: ['slots', 'remote', 'remote.pluginManager'],
       apply(ctx) {
+        // 模拟文件增强的调用方，使用当前 Profile 的真实包列表。
+        ctx.effect(() => {
+          window.tryReinstallFile = async file => {
+            const bundles = await ctx.remote.pluginManager.listBundles({})
+            if (!bundles.ok) throw new Error(bundles.error.message)
+            return ctx.get('pluginReinstall').tryReinstall(file, bundles.value)
+          }
+          return () => { delete window.tryReinstallFile }
+        })
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: '${name}'
         }, () => 'client-${client}'))
