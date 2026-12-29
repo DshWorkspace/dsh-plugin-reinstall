@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from '@deepseek-ai/dsh-client-ui-plugin-manager/src/client/PluginManagerPage.module.css'
 import { cliEndpoint } from './source.js'
+import { confirmInstall } from './progress.js'
 
 export async function settings(body) {
   const response = await fetch(new URL(cliEndpoint.slice(1), document.baseURI), {
@@ -28,8 +29,8 @@ function retry(manager, id, spec) {
   manager.runInstall()
 }
 
-function sourceLabel(pkg, rowId, component, t) {
-  if (!pkg) return t('incoming')
+function sourceLabel(pkg, rowId, component, t, incoming) {
+  if (!pkg) return t(incoming ? 'incoming' : 'installed')
   if (!pkg.enabled) return t('inactive')
   const row = pkg.rows.find(item => rowId ? item.rowId === rowId : item.moduleName === component)
   if (row?.phase === 'active') return t('active')
@@ -38,7 +39,7 @@ function sourceLabel(pkg, rowId, component, t) {
 }
 
 /** 安装前、安装失败和已安装详情共用同一份来源说明。 */
-export function ConflictNotice({ conflicts, packages, t, cancel, manage, force }) {
+export function ConflictNotice({ conflicts, packages, t, cancel, manage, force, incoming }) {
   if (!conflicts?.length) return null
   return <section className={css.approval}>
     <h3 className={css.approvalTitle}>{t('conflict')}</h3>
@@ -46,7 +47,7 @@ export function ConflictNotice({ conflicts, packages, t, cancel, manage, force }
       <div className={css.rowMain} key={JSON.stringify([component, rowId, providers])}>
         <strong className={css.rowId}>{component}{rowId && rowId !== component && ' · ' + rowId}</strong>
         {providers.map(name => <span key={name} className={css.rowModule}>
-          {name} · {sourceLabel(packages.find(pkg => pkg.name === name), rowId, component, t)}
+          {name} · {sourceLabel(packages.find(pkg => pkg.name === name), rowId, component, t, !incoming || incoming === name)}
         </span>)}
       </div>
     ))}
@@ -92,18 +93,23 @@ export function ConflictPrompt({ task, id, manager, navigation, usePluginManager
     if (target) navigation.openBundle(target)
     else navigation.openList()
   }
-  const force = () => {
+  const force = async () => {
+    let permit = id
     if (task) {
+      const confirmation = await confirmInstall(task, progress)
+      if (!confirmation) return
       cancel()
       const current = manager.hooks.pluginManager.getSnapshot().install
       if (current.open || current.requestId) return
       navigation.openList()
       manager.openInstall()
       manager.editInstallSpec(task.source.slice(5))
+      if (!confirmation.id) return manager.runInstall()
+      permit = confirmation.id
     }
-    retry(manager, task?.id ?? id, manager.hooks.pluginManager.getSnapshot().install.spec)
+    retry(manager, permit, manager.hooks.pluginManager.getSnapshot().install.spec)
   }
-  const content = <ConflictNotice conflicts={conflict.conflicts} packages={packages} t={t} cancel={cancel}
+  const content = <ConflictNotice conflicts={conflict.conflicts} packages={packages} t={t} incoming={task?.name} cancel={cancel}
     manage={manage} force={conflict.allow ? force : undefined} />
   return task ? <Modal open title={t('conflict')} onClose={cancel}>{content}</Modal> : createPortal(content, failure.area)
 }

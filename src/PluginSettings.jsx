@@ -57,7 +57,9 @@ export function PluginSettings({ subject, usePluginManager, progress, t }) {
           onChange={enabled => change({ enabled })} />
       </div>}
       {saving && <span role="status" className={css.detailDesc}>{t('cliSaving')}</span>}
-      {state.protectionError && <p role="alert" className={css.rowFailure}>{t('guardFailed')} {state.protectionError}</p>}
+      {state.protectionError && <p role="alert" className={css.rowFailure}>
+        {t(!state.registered && state.mode !== 'off' ? 'guardUnavailable' : 'guardFailed')} {state.protectionError}
+      </p>}
       {state.message && <p className={css.rowFailure} role="alert">{state.message}</p>}
     </>}
   </section>

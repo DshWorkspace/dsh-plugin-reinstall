@@ -33,7 +33,7 @@ async function profile(t) {
     packageOf: () => ({ name: component, dir: target }),
   }
   const manager = {
-    ownerContext: { get: () => resolver },
+    ownerContext: { get: key => key === 'pluginPackages' ? resolver : undefined },
     listBundles: () => [owner],
     listPlugins: () => [{ ...owner.rows[0], enabled: true, patchId: component }],
     async change(operation) {
@@ -41,6 +41,7 @@ async function profile(t) {
       try { await operation(change) } catch (error) {
         return { application: 'failed', error: { diagnostic: error.message } }
       }
+      if (change.restartReason) change.application = 'restart-required'
       return change
     },
     configure: action => action(),
@@ -50,7 +51,10 @@ async function profile(t) {
   const ctx = { pluginManager: manager, profileContext: { dir } }
   const update = signal => reinstall(ctx, component, source, undefined, ownerSource, signal)
   const inspect = () => componentTarget(ctx, source)
-  const repack = () => create({ file, cwd: file + '.contents', gzip: true }, ['package'])
+  const repack = async manifest => {
+    if (manifest) await writeFile(join(file + '.contents/package', 'package.json'), JSON.stringify(manifest))
+    await create({ file, cwd: file + '.contents', gzip: true }, ['package'])
+  }
   return { dir, root, target, file, owner, manager, resolver, update, inspect, repack }
 }
 
@@ -147,6 +151,116 @@ test('禁止归档携带链接和依赖目录，安装脚本或入口变化提�
     assert.equal(result.rebuild, true)
   }
   assert.deepEqual(await readFile(join(target, 'client.js')), original)
+})
+
+test('仅新增语言包和图标导出时应用资源，保留 Host、Client 文件身份', async t => {
+  const { target, file, update, repack } = await profile(t)
+  // 使用原安装的相同代码，避免更新了入口文件掩盖纯资源更新的行为。
+  await fixture(file, 'embedded', { packageName: component })
+  const staged = file + '.contents/package'
+  const manifest = JSON.parse(await readFile(join(staged, 'package.json')))
+  const code = ['host.js', 'client.js'].map(name => join(target, name))
+  const before = await Promise.all(code.map(file => stat(file)))
+  await mkdir(join(staged, 'locale'))
+  await writeFile(join(staged, 'locale/en.json'), '{"meta":{"title":"Example"}}')
+  manifest.exports['./locale/*.json'] = './locale/*.json'
+  await repack(manifest)
+  assert.equal((await update()).status, 'applied')
+  assert.equal(JSON.parse(await readFile(join(target, 'locale/en.json'))).meta.title, 'Example')
+
+  await mkdir(join(staged, 'assets'))
+  await writeFile(join(staged, 'assets/logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+  manifest.exports['./icon'] = './assets/logo.svg'
+  await repack(manifest)
+  assert.equal((await update()).status, 'applied')
+  assert.deepEqual(await readFile(join(target, 'assets/logo.svg')), await readFile(join(staged, 'assets/logo.svg')))
+  assert.deepEqual(JSON.parse(await readFile(join(target, 'package.json'))).exports, manifest.exports)
+  for (const [index, file] of code.entries()) assert.equal((await stat(file)).ino, before[index].ino)
+})
+
+test('资源和外部模块不是改变入口、运行依赖、补丁和加载方式的通行证', async t => {
+  const { target, file, update, repack } = await profile(t)
+  const json = join(target, 'package.json')
+  const original = JSON.parse(await readFile(json))
+  original.exports['./tools'] = './host.js'
+  await writeFile(json, JSON.stringify(original))
+  const before = await readFile(join(target, 'host.js'))
+  for (const changes of [
+    { exports: { '.': './client.js' } },
+    { exports: { './client': './host.js' } },
+    { exports: { './tools': './client.js' } },
+    { exports: { './new': './host.js' } },
+    { exports: { './icon': './host.js' } },
+    { exports: { './locale/*.json': './*.js' } },
+    { dependencies: { runtime: '1.0.0' } },
+    { client: { platform: 'other' } },
+    { client: { inject: ['other'] } },
+    { client: { external: 'invalid' } },
+  ]) {
+    const next = structuredClone(original)
+    Object.assign(next.exports, changes.exports)
+    Object.assign(next.dsh.client, { external: ['react-dom'] }, changes.client)
+    if (changes.dependencies) next.dependencies = changes.dependencies
+    await repack(next)
+    const result = await update()
+    assert.equal(result.status, 'unchanged', JSON.stringify(changes))
+    assert.equal(result.rebuild, true)
+  }
+  await writeFile(join(file + '.contents/package', 'cordis.patch.yml'), '- insert: [{id: other, name: other}]\n')
+  await repack(original)
+  const result = await update()
+  assert.equal(result.status, 'unchanged')
+  assert.equal(result.rebuild, true)
+  assert.deepEqual(JSON.parse(await readFile(json)), original)
+  assert.deepEqual(await readFile(join(target, 'host.js')), before)
+})
+
+test('客户端外部模块变化后根据实际加载的依赖图判断是否要重启，停用行保持停用', async t => {
+  for (const [state, expected] of [
+    ['unknown', 'restart'], ['stale', 'restart'], ['current', 'applied'], ['disabled', 'disabled'],
+  ]) {
+    const { manager, resolver, owner, target, file, update, repack } = await profile(t)
+    const manifest = JSON.parse(await readFile(join(target, 'package.json')))
+    manifest.dsh.client.external = ['react-dom']
+    await repack(manifest)
+    let applied = false
+    const clientModules = {
+      graph: () => ({ entries: [{ id: component, external: applied && state === 'current' ? ['react-dom'] : [] }] }),
+    }
+    manager.ownerContext.get = key => {
+      if (key === 'pluginPackages') return resolver
+      if (key === 'clientModules' && state !== 'unknown') return clientModules
+    }
+    if (state === 'disabled') manager.listPlugins = () => [{ ...owner.rows[0], enabled: false, patchId: component }]
+    manager.publishAndReload = ids => {
+      assert.deepEqual(ids, state === 'disabled' ? [] : [component])
+      applied = true
+      return {}
+    }
+    const result = await update()
+    assert.equal(result.status, expected, state)
+    assert.deepEqual(JSON.parse(await readFile(join(target, 'package.json'))).dsh, manifest.dsh)
+    assert.deepEqual(await readFile(join(target, 'client.js')), await readFile(join(file + '.contents/package', 'client.js')))
+  }
+})
+
+test('外部模块更新后启动失败仍要恢复旧代码和声明，再次应用原组件', async t => {
+  const { manager, target, update, repack } = await profile(t)
+  const json = join(target, 'package.json')
+  const original = await readFile(json)
+  const client = await readFile(join(target, 'client.js'))
+  const next = JSON.parse(original)
+  next.dsh.client.external = ['react-dom']
+  await repack(next)
+  let attempts = 0
+  manager.publishAndReload = async () => {
+    if (++attempts === 1) throw new Error('activation failed')
+    assert.deepEqual(await readFile(json), original)
+    assert.deepEqual(await readFile(join(target, 'client.js')), client)
+    return {}
+  }
+  assert.equal((await update()).status, 'restored')
+  assert.equal(attempts, 2)
 })
 
 test('同一安装树增删资源时保留嵌套依赖，恢复不完整时保留更新前的组件', async t => {

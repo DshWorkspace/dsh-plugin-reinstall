@@ -58,6 +58,20 @@ export async function tryComponent(path, packages, progress, signal) {
   return true
 }
 
+/** 用户阅读提示期间文件可能已被覆盖。取消、换包或模式变化都不能沿用刚才的确认。 */
+export async function confirmInstall(task, progress) {
+  const { source, confirmation } = task
+  try {
+    const result = await (await submit({ inspect: true, source, confirmation })).json()
+    if (progress.getSnapshot() !== task) return
+    if (result.status === 'confirmed') return result
+    if (result.status === 'conflict') progress.set({ source, ...result })
+    else progress.set({ ...task, status: 'unchanged', message: result.message })
+  } catch (error) {
+    if (progress.getSnapshot() === task) progress.set({ ...task, status: 'error', message: error.message })
+  }
+}
+
 async function start({ name, owner, source, ownerSource }, progress) {
   progress.set({ name, owner, source, ownerSource, status: 'running', phase: 'starting' })
   try {

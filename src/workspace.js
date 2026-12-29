@@ -109,8 +109,37 @@ export async function componentTarget(ctx, source, ownerSource, name, fromCli = 
 // 独立包的构建脚本、文档和开发依赖不参与总包的运行时解析。
 const runtimeFields = [
   'dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'bundleDependencies',
-  'bundledDependencies', 'engines', 'os', 'cpu', 'libc', 'type', 'main', 'exports', 'imports', 'bin', 'dsh',
+  'bundledDependencies', 'engines', 'os', 'cpu', 'libc', 'type', 'main', 'imports', 'bin',
 ]
+
+/** DSH 直接读取语言 JSON 和图标。只有包内的静态资源映射可忽略，保留代码及条件导出。 */
+function moduleExports(exports) {
+  const entries = Object.entries(exports ?? {})
+  return Object.fromEntries(entries.filter(([key, target]) => {
+    if (typeof target !== 'string' || !target.startsWith('./') || /[\\%?#]/.test(target)
+      || target.split('/').includes('..')) return true
+    if (key === './icon') return !/\.(?:png|svg|jpe?g|webp)$/i.test(target)
+    if (/^\.\/locale\/[^/]+\.json$/.test(key)) return !target.endsWith('.json')
+    return true
+  }))
+}
+
+function clientOptions(dsh) {
+  if (!dsh?.client) return dsh
+  const { external, ...client } = dsh.client
+  return { ...dsh, client }
+}
+
+/** Client 脚本热替换时，Host 可能仍然发布旧的 external 列表。保留新文件，提示重启以更新依赖图。 */
+export function clientRestartNeeded(manager, component) {
+  const { enabled, installed, archive } = component
+  const client = archive.manifest.dsh.client
+  if (!enabled || !client) return false
+  const graph = manager.ownerContext.get('clientModules')?.graph()
+  const live = graph?.entries.find(entry => entry.id === installed.name)
+  const external = live ? live.external : installed.dsh.client.external
+  return !isDeepStrictEqual(external ?? [], client.external ?? [])
+}
 
 /** 总包固化了加载方式和插件行。按 YAML 语义核对原单行补丁，允许总包单独配置默认开关。 */
 export async function stageComponent(component, staged) {
@@ -118,6 +147,16 @@ export async function stageComponent(component, staged) {
   const next = archive.manifest
   for (const key of runtimeFields) {
     if (!isDeepStrictEqual(installed[key], next[key])) throw new Error('Changed package.json field — ' + key)
+  }
+  if (!isDeepStrictEqual(moduleExports(installed.exports), moduleExports(next.exports))) {
+    throw new Error('Changed package.json field — exports')
+  }
+  if (!isDeepStrictEqual(clientOptions(installed.dsh), clientOptions(next.dsh))) {
+    throw new Error('Changed package.json field — dsh')
+  }
+  const external = next.dsh?.client?.external
+  if (external !== undefined && (!Array.isArray(external) || external.some(item => typeof item !== 'string' || item === next.name))) {
+    throw new Error('Invalid dsh.client.external')
   }
   for (const script of ['preinstall', 'install', 'postinstall']) {
     if (next.scripts?.[script] !== installed.scripts?.[script]) throw new Error('Changed installation script — ' + script)

@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { localPackage } from './source.js'
 import { backup } from './backup.js'
 import { inspectArchive } from './archive.js'
-import { componentTarget, stageComponent } from './workspace.js'
+import { clientRestartNeeded, componentTarget, stageComponent } from './workspace.js'
 import { backupComponent } from './component-files.js'
 
 /** 回退时重装器自己可能已被卸载。用仍持有写锁的管理器订阅本次命令的日志，
@@ -81,6 +81,7 @@ export async function reinstall(ctx, name, source, report, ownerSource, cliSigna
         report?.({ phase: 'applying' })
         applying = true
         Object.assign(change, await reload())
+        if (component && clientRestartNeeded(manager, target)) change.application = 'restart-required'
       } catch (error) {
         try {
           report?.({ phase: 'restoring' })

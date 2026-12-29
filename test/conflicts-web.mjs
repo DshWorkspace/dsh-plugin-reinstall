@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { lstat, mkdir, readFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { cliEndpoint, plugin } from '../src/source.js'
 import { component, disabledBundle, fixture, name, terminal, workspace } from './fixture.mjs'
@@ -95,7 +95,9 @@ export async function testConflicts({ home, profile, artifact, install, start, s
   page.on('request', request => { if (request.url().endsWith('/api/pluginManager/installBundle')) submissions++ })
   for (const action of ['Cancel', 'Manage plugins']) {
     assert.equal(await tryFile(reverse), true)
-    await expectConflict(page, [name, extras, terminal, workspace])
+    const warning = await expectConflict(page, [name, extras, terminal, workspace])
+    assert.ok((await warning.innerText()).includes(extras + ' · New install'))
+    assert.ok(!(await warning.innerText()).includes(workspace + ' · New install'))
     await dismiss(action)
     await absent(extras)
   }
@@ -163,4 +165,31 @@ export async function testConflicts({ home, profile, artifact, install, start, s
   await addPlugin(page, second)
   await completed(terminal, second)
   console.log('始终阻止不提供放行入口，关闭保护后重启保留选择，原生安装可新增独立来源')
+
+  // 钩子不可用时，文件菜单仍需先提示。确认前归档发生变化应再次询问。
+  await stop()
+  await appendFile(join(profile, 'pnpm-workspace.yaml'), '\nignorePnpmfile: true\n')
+  page = await start('en-US', 'off')
+  await setMode('ask')
+  await page.getByText(/pnpm protection is unavailable/).waitFor()
+  await assert.rejects(lstat(join(profile, plugin, 'guard.mjs')), { code: 'ENOENT' })
+  const fallback = join(directory, 'fallback.tgz')
+  const pkg = 'sample-fallback'
+  const replacement = marker => fixture(fallback, marker, { packageName: pkg, row: component })
+  await replacement('initial')
+  await setMode('block')
+  assert.equal(await tryFile(fallback), true)
+  await expectConflict(page, [pkg, component], 'block')
+  await dismiss('Cancel')
+  await setMode('ask')
+  assert.equal(await tryFile(fallback), true)
+  await expectConflict(page, [pkg, component])
+  await replacement('updated')
+  const inspect = page.waitForResponse(r => r.url().endsWith('/api/dsh-plugin-reinstall'))
+  await button(modal(page), force).click()
+  assert.equal((await (await inspect).json()).status, 'conflict')
+  await absent(pkg)
+  await retry(page, force)
+  await completed(pkg, fallback)
+  console.log('pnpm 未登记时右键仍可阻止、询问和单次继续，换包后重新确认并补查安装结果')
 }

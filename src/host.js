@@ -5,7 +5,7 @@ import { componentTarget } from './workspace.js'
 import { cliService } from './cli-service.js'
 import { protection } from './protection.js'
 import { archiveProvider, profileConflicts } from './conflicts.js'
-import { issueConflict, readConflict } from './conflict-approval.js'
+import { menuConflict, readConflict } from './conflict-approval.js'
 import { webApprovals } from './web-conflicts.js'
 
 export const inject = ['connection', 'pluginManager', 'profileContext']
@@ -65,7 +65,7 @@ export async function apply(ctx) {
       if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return new Response(null, { status: 415 })
       const body = await request.json().catch(() => null)
       try {
-        const { mode } = await guard.status()
+        const mode = await guard.mode()
         if (body?.action === 'status') return Response.json(await status())
         if (body?.action === 'details') {
           const conflicts = mode === 'off' ? [] : await profileConflicts(dir)
@@ -105,13 +105,12 @@ export async function apply(ctx) {
         try {
           const match = await componentTarget(ctx, body.source)
           if (match) return Response.json({ status: 'matched', ...match })
-          const { mode } = await guard.status()
+          const mode = await guard.mode()
           if (mode !== 'off') {
             const pkg = await archiveProvider(body.source.slice(5))
             const conflicts = await profileConflicts(dir, pkg)
             if (conflicts.length) {
-              const id = await issueConflict(dir, conflicts, mode, undefined, pkg)
-              return Response.json({ status: 'conflict', name: pkg.name, conflicts, id, allow: mode === 'ask' })
+              return Response.json(await menuConflict(dir, pkg, conflicts, mode, guard.registered, body.confirmation))
             }
           }
           return Response.json({ status: 'unmatched' })

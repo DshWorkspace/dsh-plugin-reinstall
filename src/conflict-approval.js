@@ -24,6 +24,17 @@ function fingerprint(conflicts) {
 
 const archiveKey = ({ alias, name, file, sha256 }) => digest(JSON.stringify([alias, name, file, sha256]))
 
+/** 右键警告只需读文件。确认时重新检查归档和冲突，只有已登记的钩子需要落盘的单次放行凭证。 */
+export async function menuConflict(dir, archive, conflicts, mode, registered, confirmation) {
+  const key = digest(JSON.stringify([dir, archiveKey(archive), fingerprint(conflicts)]))
+  const allow = mode === 'ask'
+  if (allow && confirmation?.key === key && confirmation.expires > Date.now()) {
+    const id = registered ? await issueConflict(dir, conflicts, mode, undefined, archive) : undefined
+    return { status: 'confirmed', id }
+  }
+  return { status: 'conflict', name: archive.name, conflicts, allow, confirmation: { key, expires: Date.now() + lifetime } }
+}
+
 /** 只保存冲突摘要和目标指纹，避免将含凭据的安装 spec、命令行或环境写入凭证。 */
 export async function issueConflict(dir, conflicts, mode, identity, archive) {
   const data = join(dir, plugin)
