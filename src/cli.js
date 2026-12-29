@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { inspectArchive } from './archive.js'
 import { requestUpdate } from './cli-connection.js'
 import { plugin } from './source.js'
-import { workspaceMember } from './workspace.js'
+import { embeddedComponent } from './workspace.js'
 
 /** 当前入口在 <Profile>/dsh-plugin-reinstall/bin。按调用时的 PATH 查找原命令，
  * 排除同一文件的链接和其他 Profile 的包装，execve 保持标准流、信号和退出状态。 */
@@ -55,12 +55,12 @@ const messages = {
 
 function report(name, result) {
   const title = messages[result.status] ?? '无法确认更新结果，请核对安装状态'
-  const summary = name + ' · ' + title
+  const summary = [result.owner, name, title].filter(Boolean).join(' · ')
   if (['applied', 'disabled', 'restart'].includes(result.status)) {
     console.log(summary)
     return
   }
-  const details = [summary, result.message, result.rebuild && '请重新打包全家桶（dsh-workspace）并重装总包。',
+  const details = [summary, result.message, result.rebuild && '请重新打包并重装所属组合包。',
     result.backupPath && '备份目录 ' + result.backupPath]
   throw new Error(details.filter(Boolean).join('\n'))
 }
@@ -83,10 +83,14 @@ async function update(args) {
     const file = spec.startsWith('file://') ? fileURLToPath(spec) : resolve(expandHome(spec.replace(/^file:/, '')))
     if (!(await stat(file)).isFile()) throw new Error('插件归档必须是普通文件')
     const { manifest } = await inspectArchive(file)
-    if (!await workspaceMember(dir, manifest.name)) continue
+    const match = await embeddedComponent(dir, 'file:' + file, manifest.name)
+    if (!match) continue
     if (rest.length !== 2 || add !== 0 || spec !== arg) {
-      throw new Error(manifest.name + ' 是全家桶组件，请单独添加其归档，仅支持 --offline 和 --ignore-scripts')
+      throw new Error(manifest.name + ' 是组合包组件，请单独添加其归档，仅支持 --offline 和 --ignore-scripts')
     }
+    // 一次放行只能请求原生命令新增独立来源。批准内容和时效仍由 Profile 的钩子核对。
+    if (process.env.DSH_REINSTALL_ALLOW_CONFLICT) return false
+    if (match.ambiguous) throw new Error(manifest.name + ' 存在多个安装来源，请先在插件管理页核对')
     report(manifest.name, await requestUpdate(dir, file, manifest.name))
     return true
   }

@@ -4,19 +4,24 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { duplicateTarget, localPackage, localTarget, plugin } from './source.js'
 import { run, tryComponent } from './progress.js'
-import { CliSwitch } from './CliSwitch.jsx'
+import { PluginSettings } from './PluginSettings.jsx'
+import { ConflictPrompt, InstalledConflicts, failureId } from './ConflictNotice.jsx'
 import { ReinstallDialog } from './ReinstallDialog.jsx'
 
-export const inject = ['slots', 'locale', 'remoteAccess']
+export const inject = ['slots', 'locale', 'remoteAccess', 'pluginNavigation']
 const progressKey = Symbol.for(plugin + '.progress')
 const labels = {
   zh: {
     cli: '命令行组件更新', cliSaving: '正在同步命令入口和安装保护…',
     cliHelp: '允许本机同一账号下可写此 Profile 的进程更新总包组件。新启动的本地子进程优先使用以下目录中的 dsh。',
-    cliFiles: '同步此 Profile 的 pnpm-workspace.yaml 和 pnpm-lock.yaml，阻止重复安装。卸载前请先关闭。',
+    protection: '重复安装保护', ask: '询问', block: '始终阻止', off: '关闭',
+    protectionHelp: '阻止同一插件新增重复来源。「询问」允许你确认后继续本次安装。保护会同步当前 Profile 的 pnpm 配置和锁文件，卸载前请先关闭。',
+    guardFailed: '未能同步保护设置。', conflict: '插件来源冲突', manage: '前往管理', force: '仍要安装（仅本次）', cancel: '取消',
+    conflictHelp: '多个来源声明了同一插件，实际加载的版本或设置可能与预期不同。',
+    incoming: '本次安装', inactive: '已停用', active: '运行中', installed: '已安装',
     backup: '备份目录', view: '查看重装进度', result: '查看结果', hide: '在后台继续',
     starting: '正在准备重装…', checking: '正在检查来源和安装包…', backingUp: '正在备份原安装…',
-    component: 'DSH Workspace 组件', replacing: '正在替换组件文件…', rebuild: '请重新打包全家桶（dsh-workspace）并重装总包。',
+    replacing: '正在替换组件文件…', rebuild: '请重新打包并重装组合包',
     installing: '正在安装插件和依赖…', verifying: '正在核验安装文件…',
     applying: '正在应用配置…', restoring: '正在恢复原安装…', waiting: '等待 pnpm 输出…',
     reinstall: '重装', running: '正在重装…', applied: '重装成功', disabled: '已重装，保持停用',
@@ -27,10 +32,14 @@ const labels = {
   en: {
     cli: 'Command-line component updates', cliSaving: 'Updating the command and installation protection…',
     cliHelp: 'Allow local processes running as this user with write access to this profile to update bundle components. New local child processes prefer dsh in this directory.',
-    cliFiles: 'Updates pnpm-workspace.yaml and pnpm-lock.yaml in this profile to prevent duplicate installs. Turn off before uninstalling.',
+    protection: 'Duplicate installation protection', ask: 'Ask', block: 'Always block', off: 'Off',
+    protectionHelp: 'Prevent duplicate plugin sources. Ask lets you confirm one install. Protection updates this profile’s pnpm settings and lockfile. Turn off before uninstalling.',
+    guardFailed: 'Could not sync protection settings.', conflict: 'Conflicting plugin sources', manage: 'Manage plugins', force: 'Install anyway (once)', cancel: 'Cancel',
+    conflictHelp: 'Multiple sources declare the same plugin. The version or settings that take effect may differ from what you expect.',
+    incoming: 'New install', inactive: 'Disabled', active: 'Running', installed: 'Installed',
     backup: 'Backup directory', view: 'View reinstall progress', result: 'View result', hide: 'Run in background',
     starting: 'Preparing to reinstall…', checking: 'Checking the source and archive…', backingUp: 'Backing up the installation…',
-    component: 'DSH Workspace component', replacing: 'Replacing component files…', rebuild: 'Rebuild dsh-workspace and reinstall the entire bundle.',
+    replacing: 'Replacing component files…', rebuild: 'Rebuild',
     installing: 'Installing the plugin and dependencies…', verifying: 'Verifying installed files…',
     applying: 'Applying configuration…', restoring: 'Restoring the previous installation…', waiting: 'Waiting for pnpm output…',
     reinstall: 'Reinstall', running: 'Reinstalling…', applied: 'Reinstalled', disabled: 'Reinstalled and still disabled',
@@ -43,7 +52,7 @@ const labels = {
 function Reinstall({ pkg, progress, t, close }) {
   const running = useSyncExternalStore(progress.subscribe, () => {
     const task = progress.getSnapshot()
-    return task?.status === 'running' ? task.workspaceSource ?? task.source : null
+    return task?.status === 'running' ? task.ownerSource ?? task.source : null
   })
   return <Button size="sm" variant="outline" title={pkg.source.slice(5)}
     icon={close ? undefined : <IconRefreshOutlineRegular size={13} />}
@@ -70,12 +79,19 @@ function FailureAction(props) {
   return group && createPortal(<Reinstall {...props} />, group)
 }
 
-function Overlay({ usePluginManager, progress, close, t, managerText }) {
+function Overlay({ usePluginManager, progress, manager, navigation, t, managerText }) {
   const pkg = usePluginManager(state => duplicateTarget(state.install, state.packages))
+  const id = usePluginManager(state => failureId(state.install))
+  const installed = usePluginManager(({ install }) => install.open && install.phase === 'done' && install.installed)
+  const packages = usePluginManager(state => state.packages)
   const task = useSyncExternalStore(progress.subscribe, progress.getSnapshot)
+  const prompt = task?.status === 'conflict' ? task : undefined
   return <>
-    {pkg && <FailureAction key={pkg.source} pkg={pkg} progress={progress} close={close} t={t} />}
-    {task && <ReinstallDialog task={task} progress={progress} t={t} managerText={managerText} />}
+    {installed && <InstalledConflicts key={installed} name={installed} packages={packages} t={t} />}
+    {pkg && <FailureAction key={pkg.source} pkg={pkg} progress={progress} close={manager.closeInstall} t={t} />}
+    {(id || prompt) && <ConflictPrompt key={prompt?.id ?? id} task={prompt} id={id} progress={progress}
+      manager={manager} navigation={navigation} usePluginManager={usePluginManager} t={t} />}
+    {task && !prompt && <ReinstallDialog task={task} progress={progress} t={t} managerText={managerText} />}
   </>
 }
 
@@ -97,9 +113,9 @@ export function apply(ctx) {
       }, Detail)
       yield ctx.slots.register({
         name: 'plugins.detail.section', id: plugin, locale: plugin, inject,
-      }, CliSwitch)
+      }, PluginSettings)
       yield ctx.slots.register({
-        name: 'shell.overlay', id: plugin, locale: plugin, inject: () => ({ ...inject(), close: manager.closeInstall, managerText }),
+        name: 'shell.overlay', id: plugin, locale: plugin, inject: () => ({ ...inject(), manager, navigation: ctx.pluginNavigation, managerText }),
       }, Overlay)
       yield ctx.reflect.provide('pluginReinstall', {
         /** 用户主动安装时传入 Host 路径和当前 Profile 的 listBundles 结果。

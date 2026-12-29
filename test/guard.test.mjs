@@ -4,12 +4,10 @@ import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } fr
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
-import { create } from 'tar'
 import { parse } from 'yaml'
 import { guardEnabled, setGuard } from '../src/guard-config.js'
-import { hooks } from '../src/guard.js'
 import { plugin } from '../src/source.js'
-import { component, fixture, workspace } from './fixture.mjs'
+import { component, disabledBundle, fixture, workspace } from './fixture.mjs'
 
 const config = 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n'
 async function profile(t) {
@@ -27,27 +25,6 @@ async function profile(t) {
   await writeFile(artifact, `export { hooks } from '${new URL('../src/guard.js', import.meta.url).href}'\n`)
   return { dir, data, artifact, home, settings, lock }
 }
-
-test('按真实顶层包名检查新增冲突，放行传递依赖、既有冲突和移除操作', () => {
-  const owner = 'file:../bundle.tgz'
-  const lock = {
-    importers: { '.': { dependencies: { [workspace]: owner } } },
-    packages: {
-      [workspace + '@' + owner]: { resolution: { tarball: owner }, bundledDependencies: [component] },
-      [component + '@1.0.0']: {},
-    },
-  }
-  const { dependencies } = lock.importers['.']
-  hooks.preResolution({ wantedLockfile: lock })
-  assert.equal(hooks.afterAllResolved(lock), lock)
-  dependencies.other = component + '@1.0.0'
-  assert.throws(() => hooks.afterAllResolved(lock), /dsh-fixes/)
-  hooks.preResolution({ wantedLockfile: lock })
-  dependencies.newPlugin = '2.0.0'
-  assert.equal(hooks.afterAllResolved(lock), lock)
-  delete dependencies[workspace]
-  assert.equal(hooks.afterAllResolved(lock), lock)
-})
 
 test('保留显式钩子、后续脚本审批和新入口，仅在保护脚本改变时同步', async t => {
   const { dir, artifact, settings, lock, data } = await profile(t)
@@ -118,7 +95,9 @@ test('离线 pnpm 拒绝同批添加与改名归档，保留默认钩子并支�
   const { dir, artifact, home, settings, lock } = await profile(t)
   const env = { PATH: process.env.PATH, HOME: home, CI: '1', TMPDIR: home, PNPM_HOME: join(home, 'pnpm'),
     XDG_CACHE_HOME: join(home, 'cache'), XDG_DATA_HOME: join(home, 'data') }
-  const run = args => promisify(execFile)('pnpm', args, { env, cwd: dir })
+  const run = (args, approval) => promisify(execFile)('pnpm', args, {
+    env: approval ? { ...env, DSH_REINSTALL_ALLOW_CONFLICT: approval } : env, cwd: dir,
+  })
   const version = await run(['--version']).catch(error => {
     if (error.code !== 'ENOENT') throw error
   })
@@ -132,29 +111,46 @@ test('离线 pnpm 拒绝同批添加与改名归档，保留默认钩子并支�
   const base = join(home, 'base.tgz')
   await fixture(base, 'base')
   await fixture(file, 'component', { packageName: component })
-  const root = join(home, 'package')
-  await mkdir(join(root, 'node_modules', component), { recursive: true })
-  await writeFile(join(root, 'node_modules', component, 'package.json'), JSON.stringify({ name: component, version: '1.0.0' }))
-  await writeFile(join(root, 'package.json'), JSON.stringify({
-    name: workspace, version: '1.0.0', dependencies: { [component]: '1.0.0' }, bundleDependencies: [component],
-  }))
-  await create({ cwd: home, file: bundle, gzip: true }, ['package'])
+  await disabledBundle(bundle, workspace, [component])
   const original = await stat(user)
   await add(base)
   await setGuard(dir, true, artifact, run)
   assert.ok(await guardEnabled(dir))
   const snapshot = () => Promise.all([lock, join(dir, 'package.json')].map(path => readFile(path)))
   const before = await snapshot()
-  const rejected = error => /dsh-fixes.*作为插件安装/.test(error.stdout + error.stderr)
+  const rejected = error => {
+    const text = error.stdout + error.stderr
+    return [component, workspace, 'DSH_REINSTALL_ALLOW_CONFLICT='].every(value => text.includes(value))
+  }
   await assert.rejects(add(bundle, file), rejected)
   assert.deepEqual(await snapshot(), before)
   assert.match((await add(bundle)).stdout, /custom hook/)
   const bundled = await snapshot()
   await assert.rejects(add(file), rejected)
   await assert.rejects(add('copy@file:' + file), rejected)
+  await assert.rejects(add('file:' + file + '.contents/package'), rejected)
+  await assert.rejects(add('linked@link:' + file + '.contents/package'), rejected)
   assert.deepEqual(await snapshot(), bundled)
   await assert.rejects(stat(join(dir, 'node_modules', component)), { code: 'ENOENT' })
   await run(['install', '--offline', '--frozen-lockfile', '--ignore-scripts'])
+  // 同名同版本覆盖后，旧凭证只能得到新一轮提示。真正放行后移除副本，再重放相同请求仍应被拒绝。
+  const command = ['add', '--ignore-scripts', '--offline', file]
+  async function challenge(prior) {
+    let id
+    await assert.rejects(run(command, prior), error => {
+      id = /DSH_REINSTALL_ALLOW_CONFLICT=([0-9a-f-]+)/.exec(error.stdout + error.stderr)?.[1]
+      return !!id && rejected(error)
+    })
+    return id
+  }
+  const first = await challenge()
+  await fixture(file, 'changed', { packageName: component })
+  const second = await challenge(first)
+  await run(command, second)
+  assert.deepEqual(await readFile(join(dir, 'node_modules', component, 'host.js')),
+    await readFile(file + '.contents/package/host.js'))
+  await run(['remove', component, '--config.offline=true', '--config.ignore-scripts=true'])
+  await assert.rejects(run(command, second), rejected)
   await setGuard(dir, false, artifact, run)
   assert.equal(await readFile(settings, 'utf8'), config)
   assert.equal((await stat(user)).ctimeMs, original.ctimeMs)

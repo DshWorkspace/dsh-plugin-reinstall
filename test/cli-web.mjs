@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
 import { plugin } from '../src/source.js'
 import { component, fixture, name, shellPath } from './fixture.mjs'
+import { expectConflict, addPlugin, protectionMode } from './conflicts-web.mjs'
 
 const run = promisify(execFile)
 const flags = ['--offline', '--ignore-scripts']
@@ -18,21 +19,6 @@ async function rejected(command, reason) {
     if (reason) assert.match(error.stdout + error.stderr, reason)
     return true
   })
-}
-
-async function nativeInstall(page, file) {
-  const button = label => page.getByRole('button', { name: label, exact: true })
-  if (!await button('Add plugin').isVisible()) await button('Back to plugins').click()
-  await button('Add plugin').click()
-  await page.getByRole('textbox', { name: 'Package name or address' }).fill(file)
-  await button('Install').click()
-  const failure = page.locator('[data-install-phase="failed"]')
-  await failure.getByRole('button', { name: 'Retry', exact: true }).waitFor()
-  await button('Show install details').click()
-  // 文件名不含组件名，确保详情展示了来自安装器的冲突原因。
-  await failure.getByText(new RegExp(component)).first().waitFor()
-  await page.keyboard.press('Escape')
-  await failure.waitFor({ state: 'hidden' })
 }
 
 /** 在外部进程模拟继承入口目录的 shell。原始 dsh 和 pnpm 始终保留未经包装的 PATH。 */
@@ -103,7 +89,10 @@ export async function testCli({ env, profile, dsh, artifact, archive, bundle, op
     await unchanged()
     await rejected(pnpm(), /dsh-fixes/)
     await unchanged()
-    await nativeInstall(page, file)
+    await addPlugin(page, file)
+    const conflict = await expectConflict(page, [component])
+    await conflict.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await conflict.waitFor({ state: 'hidden' })
     await unchanged()
     assert.deepEqual(await terminalIds(), terminal)
     console.log('原始 dsh、pnpm 及原生安装向导拒绝重复安装通过')
@@ -145,11 +134,12 @@ export async function testCli({ env, profile, dsh, artifact, archive, bundle, op
   await toggle(true).click()
   await toggle(false).waitFor({ timeout: 30000 })
   await absent(binary)
+  assert.equal(await protectionMode(page), 'ask')
   if (bundle) {
     assert.equal(await shellCommand(), originalCommand)
     await stop()
-    await pnpm()
-    assert.equal(JSON.parse(await readFile(installed(component))).name, component)
+    await rejected(pnpm(), /dsh-fixes/)
+    await absent(installed(component))
   }
-  console.log('关闭开关撤销命令入口和保护通过')
+  console.log('关闭命令入口后仍保留默认防重复安装保护通过')
 }

@@ -1,4 +1,4 @@
-import { endpoint, progressType, workspaceTarget } from './source.js'
+import { endpoint, progressType } from './source.js'
 
 /** 进度行可能被网络拆分或合并。只有 Host 给出的最终状态才能确认结果，断流不代表完成。 */
 export async function readProgress(response, update) {
@@ -42,12 +42,10 @@ function submit(body, signal) {
 /** 只有明确等待异步结果的文件菜单才走预检。只有 Host 明确确认非成员时才交回原生安装。 */
 export async function tryComponent(path, packages, progress, signal) {
   const source = 'file:' + path
-  const owner = workspaceTarget(source, packages)
-  if (!owner) return false
-  const workspaceSource = owner.source
+  if (packages.some(pkg => pkg.source === source)) return false
   let result
   try {
-    const response = await submit({ inspect: true, source, workspaceSource }, signal)
+    const response = await submit({ inspect: true, source }, signal)
     result = await response.json()
   } catch (error) {
     if (signal.aborted) return true
@@ -55,15 +53,15 @@ export async function tryComponent(path, packages, progress, signal) {
   }
   if (signal.aborted || run(undefined, progress)) return true
   if (result.status === 'unmatched') return false
-  if (result.status === 'matched') return run({ name: result.name, source, workspaceSource }, progress)
-  progress.set({ name: owner.name, source, ...result })
+  if (result.status === 'matched') return run({ name: result.name, owner: result.owner, source, ownerSource: result.ownerSource }, progress)
+  progress.set({ name: path, source, ...result })
   return true
 }
 
-async function start({ name, source, workspaceSource }, progress) {
-  progress.set({ name, source, workspaceSource, status: 'running', phase: 'starting' })
+async function start({ name, owner, source, ownerSource }, progress) {
+  progress.set({ name, owner, source, ownerSource, status: 'running', phase: 'starting' })
   try {
-    const response = await submit({ name, source, workspaceSource })
+    const response = await submit({ name, source, ownerSource })
     const result = await readProgress(response, ({ phase, log }) => {
       const task = progress.getSnapshot()
       if (phase) progress.set({ ...task, phase })

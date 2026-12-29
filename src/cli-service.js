@@ -3,24 +3,21 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { listenForUpdates, privateDirectory } from './cli-connection.js'
 import { readEntry, writeEntry } from './cli-files.js'
-import { guardEnabled, setGuard } from './guard-config.js'
-import { runPnpm } from './reinstall.js'
 import { plugin } from './source.js'
 
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url))
-const guard = fileURLToPath(new URL('./guard.mjs', import.meta.url))
 
-/** 开关的持久部分与 pnpm 保护共用 Profile 锁。先确认入口可用，再让两个改动一起生效。 */
-async function configure(manager, dir, enabled) {
+/** 只管理命令入口。启停不改变 Profile 的独立判重策略。 */
+async function configure(dir, enabled) {
   const data = join(dir, plugin)
   await privateDirectory(dir)
   const before = await readEntry(data)
   const next = enabled ? await readFile(cli, 'utf8') : undefined
+  if (before === next) return
   try {
-    if (before !== next) await writeEntry(data, next)
-    await setGuard(dir, enabled, guard, args => runPnpm(manager, args))
+    await writeEntry(data, next)
   } catch (error) {
-    if (before !== next) await writeEntry(data, before)
+    await writeEntry(data, before)
     throw error
   }
 }
@@ -50,7 +47,7 @@ export async function cliService(ctx, update) {
   function listen() {
     const executing = manager.ownerContext.get('hmr')?.executing
     const start = () => listenForUpdates(dir, async (...args) => {
-      if (disposed || !restorePath || !await guardEnabled(dir)) return { status: 'unchanged', message: 'CLI disabled' }
+      if (disposed || !restorePath || !await readEntry(data)) return { status: 'unchanged', message: 'CLI disabled' }
       return update(...args)
     })
     return executing ? executing.exit(start) : start()
@@ -69,13 +66,13 @@ export async function cliService(ctx, update) {
   async function setEnabled(enabled, refresh = false) {
     const result = await manager.change(async () => {
       if (disposed) throw new Error('Reinstall is no longer active')
-      if (refresh && !await guardEnabled(dir)) return
+      if (refresh && !await readEntry(data)) return
       try {
         if (enabled && !stop) {
           await mkdir(data, { mode: 0o700, recursive: true })
           stop = await listen()
         }
-        await configure(manager, dir, enabled)
+        await configure(dir, enabled)
         if (!enabled || disposed) stopListening()
         else restorePath ??= prepend(bin)
         message = undefined
@@ -91,12 +88,11 @@ export async function cliService(ctx, update) {
   try {
     const info = await lstat(data).catch(error => { if (error.code !== 'ENOENT') throw error })
     if (info) await privateDirectory(dir)
-    if (info && await guardEnabled(dir)) {
-      const installed = await readEntry(data)
-      if (!installed) throw new Error('Missing CLI entry: ' + bin)
+    const installed = info && await readEntry(data)
+    if (installed) {
       stop = await listen()
       restorePath = prepend(bin)
-      if (installed !== await readFile(cli, 'utf8') || await readFile(join(data, 'guard.mjs'), 'utf8') !== await readFile(guard, 'utf8')) {
+      if (installed !== await readFile(cli, 'utf8')) {
         setImmediate(() => {
           if (!disposed) void setEnabled(true, true).catch(error => { message = error.message })
         })

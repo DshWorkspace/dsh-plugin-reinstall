@@ -52,12 +52,12 @@ export function ReinstallDialog({ task, progress, t, managerText }) {
           </span>
           <h2 className={css.wizardTitle} role={running || ok ? 'status' : 'alert'}>{title}</h2>
           {running && <p className={css.wizardSub} role="status">{t(task.phase)}</p>}
-          {task.rebuild && <p className={css.wizardSub}>{t('rebuild')}</p>}
+          {task.rebuild && <p className={css.wizardSub}>{t('rebuild') + ' ' + task.owner}</p>}
           {message && <p className={css.wizardSub}>{message}</p>}
         </div>
         <div className={css.subject}>
           <p className={css.subjectName}>{name}</p>
-          {task.workspaceSource && <p className={css.subjectMeta}>{t('component')}</p>}
+          {task.ownerSource && <p className={css.subjectMeta}>{task.owner}</p>}
           {version && <p className={css.subjectMeta}>{managerText('installVersion', { version })}</p>}
           <p className={css.subjectSpec}>{source.slice('file:'.length)}</p>
         </div>
@@ -66,7 +66,7 @@ export function ReinstallDialog({ task, progress, t, managerText }) {
           <Input aria-label={t('backup')} readOnly value={backupPath} onFocus={event => event.target.select()} />
         </label>}
         {(running || logs.length > 0) && <div className={css.wizardFoot}>
-          {!task.workspaceSource && <button type="button" className={css.detailsToggle} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {!task.ownerSource && <button type="button" className={css.detailsToggle} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             {managerText(expanded ? 'installDetailsHide' : 'installDetailsShow')}
             <IconChevronDownOutlineRegular className={css.detailsChevron} />
           </button>}

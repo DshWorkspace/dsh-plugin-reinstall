@@ -1,40 +1,72 @@
-import { workspace } from './source.js'
+import { resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { enforceConflicts } from './conflict-approval.js'
+import { previousBundle } from './backup.js'
+import { addedConflicts, archiveProvider, directoryProvider, installedProvider, installedProviders } from './conflicts.js'
 
-/** pnpm 传入解析中的锁对象。普通依赖的引用省略包名，别名的引用则是完整的包键。 */
-function conflicts(lock) {
+/** 普通依赖的 ref 省略包名，别名保留完整的包键。按别名排序使重试与参数次序无关。 */
+function directSources(lock) {
   const root = lock.importers?.['.']
   const direct = { ...root?.dependencies, ...root?.devDependencies, ...root?.optionalDependencies }
   const packages = lock.packages ?? {}
-  const names = new Map()
-  const components = new Set()
-  for (const [alias, ref] of Object.entries(direct)) {
+  return Object.keys(direct).sort().map(alias => {
+    const ref = direct[alias]
     const key = Object.hasOwn(packages, ref) ? ref : alias + '@' + ref
-    const name = key.slice(0, key.indexOf('@', 1))
-    names.set(alias, name)
-    if (name !== workspace) continue
-    const owner = packages[key]
-    if (/^file:.*\.(?:tgz|tar\.gz)$/i.test(owner?.resolution?.tarball)) {
-      for (const member of owner.bundledDependencies ?? []) components.add(member)
+    const index = key.indexOf('@', 1)
+    const snapshot = packages[key]
+    const resolution = snapshot?.resolution
+    return {
+      alias, name: key.slice(0, index), ref, specifier: root.specifiers?.[alias],
+      version: snapshot?.version ?? key.slice(index + 1).split('(')[0],
+      integrity: resolution?.integrity, source: resolution?.tarball ?? resolution?.repo,
+      directory: resolution?.directory ?? (ref.startsWith('link:') ? ref.slice(5) : undefined),
     }
-  }
-  return new Map([...names].filter(([, name]) => components.has(name)))
+  })
 }
 
-let previous
+let dir, previous
 export const hooks = {
-  // pnpm 会原地调整 wantedLockfile。只快照原有冲突，允许用户更新无关插件、移除旧副本。
-  preResolution({ wantedLockfile }) {
-    previous = conflicts(wantedLockfile)
+  // pnpm 原地调整 wantedLockfile。提前记下原始引用，在拿到新锁后再读组件声明。
+  preResolution({ wantedLockfile, lockfileDir }) {
+    dir = lockfileDir
+    previous = new Map(directSources(wantedLockfile).map(entry => [entry.alias, entry]))
   },
-  // DSH 此时可能持有 Profile 写锁。只能在链接前拒绝，不能再向 Host 请求安装。
-  afterAllResolved(lockfile) {
-    const added = new Set()
-    for (const [alias, name] of conflicts(lockfile)) {
-      if (previous?.get(alias) !== name) added.add(name)
+  async afterAllResolved(lockfile) {
+    const identity = directSources(lockfile)
+    const changed = identity.filter(entry => !isDeepStrictEqual(entry, previous.get(entry.alias)))
+    if (!changed.length) {
+      await enforceConflicts(dir, [], identity)
+      return lockfile
     }
-    if (added.size) {
-      throw new Error(`${workspace} 已包含 ${[...added].join('、')}，无法重复安装。请右键组件归档选择「作为插件安装」，或使用本地插件重装提供的 dsh 命令更新。`)
+    const before = await installedProviders(dir, [...previous.keys()])
+    // 重装临时移走旧目录，须用这次备份里的原始声明计算差异，避免把已有冲突判为新增。
+    for (const [index, pkg] of before.entries()) {
+      if (pkg.version || !previous.has(pkg.alias)) continue
+      const saved = await previousBundle(dir, pkg.alias)
+      if (saved) before[index] = await installedProvider(saved, pkg.alias)
     }
+    const builtin = before.filter(pkg => !previous.has(pkg.alias))
+    const next = new Map(before.map(pkg => [pkg.alias, pkg]))
+    for (const entry of changed) {
+      entry.changed = true
+      if (/^file:.*\.(?:tgz|tar\.gz)$/i.test(entry.source)) {
+        const file = resolve(dir, entry.source.slice(5))
+        const pkg = await archiveProvider(file, entry.integrity)
+        if (pkg.name !== entry.name) throw new Error('Package name changed during installation')
+        Object.assign(entry, { file, sha256: pkg.sha256 })
+        next.set(entry.alias, { ...pkg, alias: entry.alias })
+      } else if (entry.directory) {
+        const pkg = await directoryProvider(resolve(dir, entry.directory), entry.alias)
+        Object.assign(entry, { name: pkg.name, version: pkg.version })
+        next.set(entry.alias, pkg)
+      } else {
+        // 注册表和 Git 新包在链接前不一定能取得补丁，只判断已知包名与现有提供方的冲突。
+        next.set(entry.alias, { ...entry, rows: [] })
+      }
+    }
+    const conflicts = addedConflicts(before, [...builtin, ...identity.map(({ alias }) => next.get(alias))])
+    // pnpm 可能已持有 Profile 写锁，不能等待用户或请求 Host 重装。
+    await enforceConflicts(dir, conflicts, identity)
     return lockfile
   },
 }

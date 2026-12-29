@@ -36,3 +36,12 @@ test('只允许重装可管理的本地压缩包', () => {
     assert.ok(!localPackage({ ...target, ...change }))
   }
 })
+
+test('独立包和组合包声明相同行时，按各自登记的归档重装', () => {
+  const owner = { ...target, name: '@tools/suite', source: 'file:/build/suite.tgz',
+    rows: [{ rowId: target.name, moduleName: target.name }] }
+  const packages = [owner, target]
+  assert.equal(localTarget(target.source, packages), target)
+  assert.equal(localTarget(owner.source, packages), owner)
+  assert.equal(duplicateTarget(install, packages), target)
+})

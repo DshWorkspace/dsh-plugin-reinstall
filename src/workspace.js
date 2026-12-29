@@ -1,67 +1,99 @@
 import { readFile, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join, normalize, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { parse } from 'yaml'
 import { inspectArchive, unpackComponent } from './archive.js'
-import { workspace, workspaceTarget } from './source.js'
+import { installedProviders } from './conflicts.js'
+import { localTarget } from './source.js'
 
 const manifestAt = async dir => JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
+const packageName = /^(?:@[\w.-]+\/)?[\w-][\w.-]*$/
 
-async function installedWorkspace(profile) {
-  const dir = join(profile, 'node_modules', workspace)
-  if (await realpath(dir) !== dir) throw new Error('Workspace directory is linked')
-  const bundle = await manifestAt(dir)
-  if (bundle.name !== workspace || !Array.isArray(bundle.bundleDependencies)) throw new Error('Invalid workspace manifest')
-  return { dir, bundle }
+function localSource(profile, spec) {
+  if (/^file:.*\.(?:tgz|tar\.gz)$/i.test(spec)) {
+    return 'file:' + resolve(profile, spec.slice(5).replace(/^~(?=$|[/\\])/, () => homedir()))
+  }
 }
 
-/** CLI 只在原 dsh 取得写锁前排除无关包。成员身份、加载位置和归档都要由 Host 在锁内重新核对。 */
-export async function workspaceMember(profile, name) {
-  const { dependencies } = await manifestAt(profile)
-  if (!Object.hasOwn(dependencies ?? {}, workspace) || name === workspace) return false
-  const { bundle } = await installedWorkspace(profile)
-  if (!bundle.bundleDependencies.includes(name)) return false
-  if (Object.hasOwn(dependencies, name)) throw new Error('Ambiguous component source')
-  if (!/^file:.*\.(?:tgz|tar\.gz)$/i.test(dependencies[workspace])) throw new Error('Expected a local dsh-workspace archive')
-  return true
+/** 组件自身须能作为独立的同名单行插件加载。组合包可以另行设置这行的默认开关。 */
+async function componentPatch(dir, manifest) {
+  const patch = manifest.dsh?.bundle?.patch
+  if (typeof patch !== 'string' || isAbsolute(patch) || patch.split(/[/\\]/).includes('..')) return
+  const file = join(dir, patch)
+  if (await realpath(file) !== file) return
+  const operations = parse(await readFile(file, 'utf8'))
+  const row = operations?.[0]?.insert?.[0]
+  if (row?.id === manifest.name && row.name === manifest.name && isDeepStrictEqual(operations, [{ insert: [row] }])) {
+    return operations
+  }
 }
 
-/** Web 沿用文件菜单的前缀限制。本机 CLI 可用任意文件名，两者在写锁内重新核对归档。 */
-export async function componentTarget(ctx, source, workspaceSource, name, fromCli = false) {
+/** CLI 和 Host 只接管实际内嵌的独立组件。普通共享依赖、别名、子路径和多行插件交给原生安装判重。
+ * 不能只凭 bundleDependencies 判断。该字段还可能包含组合包的其他运行依赖。 */
+export async function embeddedComponent(profile, source, name) {
+  if (!packageName.test(name)) return
+  const { dependencies = {} } = await manifestAt(profile)
+  const sources = Object.values(dependencies).map(spec => localSource(profile, spec))
+  // 同一路径已登记为独立安装或整包来源时，仍由原来的入口处理。
+  if (sources.includes(source)) return
+  const providers = await installedProviders(profile)
+  const related = row => row.rowId === name || row.component === name
+  for (const provider of providers) {
+    const owner = provider.alias
+    const ownerSource = localSource(profile, dependencies[owner])
+    if (!ownerSource || owner === name || owner !== provider.name || !packageName.test(owner)) continue
+    const rows = provider.rows.filter(related)
+    if (rows.length !== 1 || !rows[0].provided || rows[0].rowId !== name
+      || rows[0].moduleName !== name || rows[0].component !== name) continue
+    const dir = join(profile, 'node_modules', owner)
+    if (await realpath(dir) !== dir) throw new Error('Bundle directory is linked')
+    const bundle = await manifestAt(dir)
+    const included = bundle.bundleDependencies ?? bundle.bundledDependencies
+    if (bundle.name !== owner || !Array.isArray(included) || !included.includes(name)
+      || !Object.hasOwn(bundle.dependencies ?? {}, name)) continue
+    if (Object.hasOwn(dependencies, name) || sources.filter(item => item === ownerSource).length !== 1
+      || providers.some(item => item !== provider && (item.name === name || item.rows.some(related)))) {
+      return { ambiguous: true }
+    }
+    const target = join(dir, 'node_modules', name)
+    if (await realpath(target) !== target) throw new Error('Component directory is linked')
+    const installed = await manifestAt(target)
+    if (installed.name !== name) throw new Error('Installed component name mismatch')
+    const patch = await componentPatch(target, installed)
+    if (patch) return { owner, ownerSource, dir, target, installed, patch }
+  }
+}
+
+/** 预检未识别为独占组件时由安装入口执行通用判重。进入写锁后只允许与预检相同的来源。 */
+export async function componentTarget(ctx, source, ownerSource, name, fromCli = false) {
   const manager = ctx.pluginManager
   const packages = await manager.listBundles()
-  const owner = workspaceTarget(source, packages)
-  if (!owner || owner.source !== workspaceSource || owner.error) throw new Error('Workspace source unavailable or changed')
   const file = source.slice(5)
   if (!source.startsWith('file:') || !isAbsolute(file) || !/\.(?:tgz|tar\.gz)$/i.test(file)
     || (!fromCli && !normalize(file).split(sep).some(part => /^dsh-/i.test(part))) || !(await stat(file)).isFile()) {
     throw new Error('Expected a local plugin archive')
   }
   const profile = await realpath(ctx.profileContext.dir)
-  const { dir, bundle } = await installedWorkspace(profile)
   const archive = await inspectArchive(file, name)
   const id = archive.manifest.name
-  const rows = owner.rows.filter(row => row.rowId === id || row.moduleName === id)
-  const included = bundle.bundleDependencies.includes(id)
-  if (!included && !rows.length && name === undefined) return
-  if (!included || !Object.hasOwn(bundle.dependencies ?? {}, id) || rows.length !== 1
-    || rows[0].rowId !== id || rows[0].moduleName !== id || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(id)) {
-    throw new Error('Workspace component declaration unavailable or changed')
+  const match = await embeddedComponent(profile, source, id)
+  const owner = match?.ownerSource && localTarget(match.ownerSource, packages)
+  const declares = row => row.rowId === id || row.moduleName === id
+  const rows = owner?.rows.filter(declares)
+  const occupied = packages.some(pkg => pkg.source === source || (pkg !== owner && (pkg.name === id || pkg.rows?.some(declares))))
+  if (!owner || owner.error || owner.name !== match.owner || occupied
+    || rows.length !== 1 || rows[0].rowId !== id || rows[0].moduleName !== id) {
+    if (ownerSource === undefined) return
+    throw new Error('Component source unavailable or ambiguous')
   }
-  // 已独立安装或多个包声明同一行时，不能凭同名子目录猜测当前代码来源。
-  if (Object.hasOwn((await manifestAt(profile)).dependencies ?? {}, id)
-    || packages.some(pkg => pkg.name !== workspace && (pkg.name === id || pkg.rows?.some(row => row.rowId === id || row.moduleName === id)))) {
-    throw new Error('Ambiguous component source')
-  }
-  if (name === undefined) return { name: id }
-  const target = join(dir, 'node_modules', id)
+  if (ownerSource === undefined) return { name: id, owner: match.owner, ownerSource: owner.source }
+  if (ownerSource !== owner.source) throw new Error('Component source changed')
+  const { dir, target } = match
   const resolver = manager.ownerContext.get('pluginPackages')
   const resolved = resolver?.packageOf(id, pathToFileURL(join(dir, 'package.json')).href)
-  if (await realpath(target) !== target || resolved?.dir !== target || resolved.name !== id) {
-    throw new Error('Component must resolve inside dsh-workspace')
-  }
-  const installed = await manifestAt(target)
-  if (installed.name !== id) throw new Error('Installed component name mismatch')
+  if (resolved?.dir !== target || resolved.name !== id) throw new Error('Component must resolve inside ' + match.owner)
   let enabled = false
   if (owner.enabled) {
     const provider = resolver.resolution.bundlePlugins.find(item => item.name === id)
@@ -71,7 +103,7 @@ export async function componentTarget(ctx, source, workspaceSource, name, fromCl
     }
     enabled = row.enabled
   }
-  return { name: id, file, target, archive, installed, enabled }
+  return { ...match, name: id, file, archive, enabled }
 }
 
 // 独立包的构建脚本、文档和开发依赖不参与总包的运行时解析。
@@ -82,7 +114,7 @@ const runtimeFields = [
 
 /** 总包固化了加载方式和插件行。按 YAML 语义核对原单行补丁，允许总包单独配置默认开关。 */
 export async function stageComponent(component, staged) {
-  const { installed, archive, target } = component
+  const { installed, archive } = component
   const next = archive.manifest
   for (const key of runtimeFields) {
     if (!isDeepStrictEqual(installed[key], next[key])) throw new Error('Changed package.json field — ' + key)
@@ -96,11 +128,5 @@ export async function stageComponent(component, staged) {
     if (typeof entry !== 'string' || !archive.files.has(entry.replace(/^\.\//, ''))) throw new Error('Missing entry — ' + entry)
   }
   await unpackComponent(component.file, staged, archive)
-  // CLI 只需要预读 npm 清单，不把补丁解析器打进命令入口。
-  const { parse } = await import('yaml')
-  const readPatch = async dir => parse(await readFile(join(dir, next.dsh.bundle.patch), 'utf8'))
-  const [before, after] = await Promise.all([readPatch(target), readPatch(staged)])
-  const row = before?.[0]?.insert?.[0]
-  if (row?.id !== next.name || row.name !== next.name || !isDeepStrictEqual(before, [{ insert: [row] }])
-    || !isDeepStrictEqual(after, before)) throw new Error('Changed plugin patch')
+  if (!isDeepStrictEqual(await componentPatch(staged, next), component.patch)) throw new Error('Changed plugin patch')
 }

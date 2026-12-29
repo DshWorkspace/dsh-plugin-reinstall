@@ -5,13 +5,14 @@ import pkg from '../package.json' with { type: 'json' }
 
 export const name = 'dsh-example-sample'
 export const path = '/api/reinstall-sample'
-export const workspace = 'dsh-workspace'
+export const workspace = 'sample-toolkit'
 export const component = 'dsh-fixes'
 export const terminal = 'dsh-global-terminal'
 export const terminalPath = '/api/reinstall-terminal'
 export const shellPath = '/api/reinstall-shell'
 
-const patch = names => '- insert:\n' + names.map(id => '    - id: ' + id + '\n      name: ' + id + '\n').join('')
+const patch = (names, disabled = []) => '- insert:\n' + names.map(id =>
+  '    - id: ' + id + '\n      name: ' + id + '\n' + (disabled.includes(id) ? '      disabled: true\n' : '')).join('')
 
 /** 使用 npm 的 package/ 归档布局。标记同时由实际 Host 路由和 Web 插槽提供。 */
 export async function fixture(file, marker, options) {
@@ -119,14 +120,29 @@ export async function bundleFixture(file, artifact, marker, failure) {
       }
     }) })
   `)
-  const dependencies = { [component]: '1.0.0', [pkg.name]: pkg.version, [terminal]: '1.0.0' }
+  await packBundle(file, workspace, { [component]: '1.0.0', [pkg.name]: pkg.version, [terminal]: '1.0.0' }, [terminal])
+}
+
+/** 已停用的组件仍是安装来源。多个组合包可提供同一行，测试时不让它们注册相同路由。 */
+export async function disabledBundle(file, packageName, members) {
+  const dependencies = {}
+  for (const id of members) {
+    await sample(join(file + '.contents', 'package/node_modules', id), 'embedded', { packageName: id })
+    dependencies[id] = '1.0.0'
+  }
+  await packBundle(file, packageName, dependencies, members)
+}
+
+async function packBundle(file, packageName, dependencies, disabled) {
+  const cwd = file + '.contents'
+  const dir = join(cwd, 'package')
   const bundleDependencies = Object.keys(dependencies)
   await writeFile(join(dir, 'package.json'), JSON.stringify({
-    name: workspace, version: '0.0.0', private: true, dependencies, bundleDependencies,
+    name: packageName, version: '0.0.0', private: true, dependencies, bundleDependencies,
     exports: { './package.json': './package.json', './cordis.patch.yml': './cordis.patch.yml' },
     dsh: { bundle: { patch: './cordis.patch.yml' } },
   }))
-  await writeFile(join(dir, 'cordis.patch.yml'), patch(bundleDependencies) + '      disabled: true\n')
+  await writeFile(join(dir, 'cordis.patch.yml'), patch(bundleDependencies, disabled))
   await create({ cwd, file, gzip: true }, ['package'])
 }
 

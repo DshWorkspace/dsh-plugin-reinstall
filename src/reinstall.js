@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
-import { localPackage, workspace } from './source.js'
+import { localPackage } from './source.js'
 import { backup } from './backup.js'
 import { inspectArchive } from './archive.js'
 import { componentTarget, stageComponent } from './workspace.js'
@@ -47,9 +47,9 @@ async function installBundle(manager, target, source, report) {
 }
 
 /** DSH 的 change 持有与 CLI 共用的写锁，结算时清缓存并通知所有管理页。 */
-export async function reinstall(ctx, name, source, report, workspaceSource, cliSignal) {
+export async function reinstall(ctx, name, source, report, ownerSource, cliSignal) {
   const manager = ctx.pluginManager
-  const component = workspaceSource !== undefined
+  const component = ownerSource !== undefined
   let failure = 'unchanged'
   let backupPath
   let rebuild
@@ -57,7 +57,7 @@ export async function reinstall(ctx, name, source, report, workspaceSource, cliS
   const result = await manager.change(async change => {
     cliSignal?.throwIfAborted()
     report?.({ phase: 'checking' })
-    target = component ? await componentTarget(ctx, source, workspaceSource, name, !!cliSignal) : await bundleTarget(manager, name, source)
+    target = component ? await componentTarget(ctx, source, ownerSource, name, !!cliSignal) : await bundleTarget(manager, name, source)
     const { enabled, archive } = target
     const dir = ctx.profileContext.dir
     report?.({ phase: 'backingUp' })
@@ -72,11 +72,11 @@ export async function reinstall(ctx, name, source, report, workspaceSource, cliS
       try {
         report?.({ phase: component ? 'replacing' : 'installing' })
         if (component) await saved.install()
-        else await installBundle(manager, target, source, report)
+        else await saved.install(() => installBundle(manager, target, source, report))
         report?.({ phase: 'verifying' })
         await archive.verify(saved.target)
         change.stage = 'enable'
-        change.bundle = component ? workspace : name
+        change.bundle = target.owner ?? name
         change.version = archive.expected.version
         report?.({ phase: 'applying' })
         applying = true
@@ -117,7 +117,8 @@ export async function reinstall(ctx, name, source, report, workspaceSource, cliS
       if (!backupPath) await rm(saved.path, { recursive: true, force: true }).catch(error => ctx.logger.warn(error))
     }
   }, { stage: 'install', target: name }, 'install')
-  if (result.application === 'failed') return { status: failure, message: result.error?.diagnostic ?? result.error?.code, backupPath, rebuild }
+  const owner = target?.owner
+  if (result.application === 'failed') return { status: failure, message: result.error?.diagnostic ?? result.error?.code, backupPath, rebuild, owner }
   return { status: result.application === 'restart-required' ? 'restart' : target.enabled ? 'applied' : 'disabled',
-    version: result.version, reason: result.restartReason }
+    version: result.version, reason: result.restartReason, owner }
 }

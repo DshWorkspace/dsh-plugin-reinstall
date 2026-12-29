@@ -5,27 +5,28 @@ import test from 'node:test'
 import { create, extract } from 'tar'
 import { reinstall } from '../src/reinstall.js'
 import { componentTarget } from '../src/workspace.js'
-import { component, fixture, workspace } from './fixture.mjs'
+import { disabledBundle, fixture } from './fixture.mjs'
+
+const bundle = '@tools/suite'
+const component = 'example-tree'
 
 /** 使用真实安装目录与归档，只控制管理器的来源、解析结果和激活成败。 */
 async function profile(t) {
   await mkdir('.runtime', { recursive: true })
   const dir = await mkdtemp(resolve('.runtime/dsh-test-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const root = join(dir, 'node_modules', workspace)
+  const root = join(dir, 'node_modules', bundle)
   const target = join(root, 'node_modules', component)
   const file = join(dir, 'renamed.tgz')
   const source = 'file:' + file
-  const workspaceSource = 'file:' + join(dir, 'original.tgz')
-  await mkdir(target, { recursive: true })
-  await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { [workspace]: workspaceSource } }))
-  await writeFile(join(root, 'package.json'), JSON.stringify({
-    name: workspace, dependencies: { [component]: '1.0.0' }, bundleDependencies: [component],
-  }))
-  await fixture(file, 'before', { packageName: component })
-  await extract({ file, cwd: target, strip: 1 })
+  const archive = join(dir, 'original.tgz')
+  const ownerSource = 'file:' + archive
+  await mkdir(root, { recursive: true })
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { [bundle]: 'file:./original.tgz' } }))
+  await disabledBundle(archive, bundle, [component])
+  await extract({ file: archive, cwd: root, strip: 1 })
   await fixture(file, 'after', { packageName: component })
-  const owner = { name: workspace, installed: true, removable: true, availability: 'profile', source: workspaceSource,
+  const owner = { name: bundle, installed: true, removable: true, availability: 'profile', source: ownerSource,
     enabled: true, rows: [{ rowId: component, moduleName: component, entryId: 'include:' + component }] }
   const resolver = {
     resolution: { bundlePlugins: [{ name: component, bundleDir: root }] },
@@ -47,16 +48,16 @@ async function profile(t) {
     runPnpm: assert.fail,
   }
   const ctx = { pluginManager: manager, profileContext: { dir } }
-  const update = signal => reinstall(ctx, component, source, undefined, workspaceSource, signal)
-  const inspect = () => componentTarget(ctx, source, workspaceSource)
+  const update = signal => reinstall(ctx, component, source, undefined, ownerSource, signal)
+  const inspect = () => componentTarget(ctx, source)
   const repack = () => create({ file, cwd: file + '.contents', gzip: true }, ['package'])
-  return { dir, target, file, owner, manager, resolver, update, inspect, repack }
+  return { dir, root, target, file, owner, manager, resolver, update, inspect, repack }
 }
 
 test('预检后在锁内重查来源、包名和实际解析目录，拒绝冒名与共享目录', async t => {
   const { dir, target, file, owner, resolver, update, inspect } = await profile(t)
   const original = await readFile(join(target, 'host.js'))
-  assert.equal((await inspect()).name, component)
+  assert.deepEqual(await inspect(), { name: component, owner: bundle, ownerSource: owner.source })
   for (const field of [{ source: 'file:/other.tgz' }, { source: '1.0.0' }, { readOnlyReason: 'management-required' }]) {
     const before = { readOnlyReason: undefined, ...owner }
     Object.assign(owner, field)
@@ -69,15 +70,54 @@ test('预检后在锁内重查来源、包名和实际解析目录，拒绝冒�
   await fixture(file, 'new', { packageName: component })
   resolver.resolution.bundlePlugins[0].bundleDir = dir
   assert.equal((await update()).status, 'unchanged')
-  resolver.resolution.bundlePlugins[0].bundleDir = join(dir, 'node_modules', workspace)
-  await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { [component]: '1.0.0' } }))
-  await assert.rejects(inspect(), /Ambiguous/)
-  await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { [workspace]: owner.source } }))
+  resolver.resolution.bundlePlugins[0].bundleDir = join(dir, 'node_modules', bundle)
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { [bundle]: owner.source, [component]: '1.0.0' } }))
+  assert.equal(await inspect(), undefined)
+  assert.equal((await update()).status, 'unchanged')
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { [bundle]: owner.source } }))
   const shared = join(dir, 'shared')
   await rename(target, shared)
   await symlink(shared, target, 'dir')
   assert.equal((await update()).status, 'unchanged')
   assert.deepEqual(await readFile(join(shared, 'host.js')), original)
+})
+
+test('普通组合包、只共享依赖、含多行补丁的子包均交回原生安装判重', async t => {
+  const { root, target, inspect, update } = await profile(t)
+  const host = join(target, 'host.js')
+  const before = await readFile(host)
+  for (const [file, text] of [
+    [join(root, 'package.json'), JSON.stringify({ ...JSON.parse(await readFile(join(root, 'package.json'))), bundleDependencies: [] })],
+    [join(root, 'cordis.patch.yml'), '- id: ' + component + '\n  disabled: false\n'],
+    [join(target, 'cordis.patch.yml'), '- insert:\n    - id: ' + component + '\n      name: ' + component + '\n    - id: other\n      name: other\n'],
+  ]) {
+    const saved = await readFile(file)
+    await writeFile(file, text)
+    assert.equal(await inspect(), undefined)
+    assert.equal((await update()).status, 'unchanged')
+    assert.deepEqual(await readFile(host), before)
+    await writeFile(file, saved)
+  }
+})
+
+test('另一个停用组合包或顶层别名同时提供同一组件时不得替换', async t => {
+  const { dir, target, owner, inspect, update } = await profile(t)
+  const host = join(target, 'host.js')
+  const before = await readFile(host)
+  const archive = join(dir, 'another.tgz')
+  const dependency = join(dir, 'node_modules/another')
+  await mkdir(dependency)
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { [bundle]: owner.source, another: 'file:' + archive } }))
+  for (const pack of [
+    () => disabledBundle(archive, 'another', [component]),
+    () => fixture(archive, 'alias', { packageName: component, row: 'different-id' }),
+  ]) {
+    await pack()
+    await extract({ file: archive, cwd: dependency, strip: 1 })
+    assert.equal(await inspect(), undefined)
+    assert.equal((await update()).status, 'unchanged')
+    assert.deepEqual(await readFile(host), before)
+  }
 })
 
 test('禁止归档携带链接和依赖目录，安装脚本或入口变化提示重打总包', async t => {
@@ -120,7 +160,9 @@ test('同一安装树增删资源时保留嵌套依赖，恢复不完整时保�
   const asset = join(file + '.contents/package', 'asset')
   await writeFile(asset, 'new')
   await repack()
-  assert.equal((await update()).status, 'applied')
+  const installed = await update()
+  assert.equal(installed.status, 'applied')
+  assert.equal(installed.owner, bundle)
   assert.equal(await readFile(join(target, 'asset'), 'utf8'), 'new')
   await assert.rejects(stat(join(target, 'obsolete')), { code: 'ENOENT' })
   await rm(asset)

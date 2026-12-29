@@ -4,7 +4,8 @@ import { copyFile, link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/
 import { delimiter, join, resolve } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { component, fixture, workspace } from './fixture.mjs'
+import { extract } from 'tar'
+import { component, disabledBundle, fixture, workspace } from './fixture.mjs'
 import { plugin } from '../src/source.js'
 
 /** 以实际入口布局运行 CLI 源码。只替换本机通信和原 dsh，PATH 不包含用户安装目录。 */
@@ -24,7 +25,9 @@ async function setup(t) {
   await writeFile(join(profile, 'package.json'), JSON.stringify({
     type: 'module', dependencies: { [workspace]: 'file:./workspace.tgz' },
   }))
-  await writeFile(join(bundle, 'package.json'), JSON.stringify({ name: workspace, bundleDependencies: [component] }))
+  const archive = join(profile, 'workspace.tgz')
+  await disabledBundle(archive, workspace, [component])
+  await extract({ file: archive, cwd: bundle, strip: 1 })
   await fixture(file, 'one', { packageName: component })
   await copyFile('src/cli.js', cli)
   for (const name of ['archive.js', 'workspace.js', 'source.js']) await symlink(resolve('src', name), join(bin, name))
@@ -62,12 +65,39 @@ test('本地归档按实际包名和 Profile 识别，支持相对路径、file:
     [add('--ignore-scripts', 'file:./测试 package.tar.gz'), 'restart', /重启/],
     [add(pathToFileURL(file).href), 'applied', /已更新/],
   ]) {
-    const result = run(args, { DSH_PROFILE: 'web', DSH_PROFILE_DIR: profile, REPLY: JSON.stringify({ status }) })
+    const result = run(args, { DSH_PROFILE: 'web', DSH_PROFILE_DIR: profile, REPLY: JSON.stringify({ status, owner: workspace }) })
     assert.equal(result.status, 0, result.stderr)
     const [request, message] = result.stdout.trim().split('\n')
     assert.deepEqual(JSON.parse(request), { dir: profile, file, name: component })
     assert.match(message, expected)
+    assert.ok(message.includes(workspace))
   }
+})
+
+test('显式申请本次独立安装时仍核对 Profile 和命令语义，不发送组件更新请求', async t => {
+  const { file, run } = await setup(t)
+  const env = { DSH_REINSTALL_ALLOW_CONFLICT: 'confirmation' }
+  const args = add(file, '--offline')
+  const result = run(args, env)
+  assert.equal(result.status, 23, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout).args, args)
+  for (const invalid of [run(add(file, 'other'), env), run(add('--global', file), env),
+    run(args, { ...env, DSH_PROFILE: 'other' })]) {
+    assert.equal(invalid.status, 1)
+    assert.equal(invalid.stdout, '')
+    assert.match(invalid.stderr, /Profile|单独添加/)
+  }
+})
+
+test('优先保留同一归档已登记的独立来源，普通依赖不触发更新', async t => {
+  const { file, profile, run } = await setup(t)
+  const manifest = join(profile, 'package.json')
+  const dependencies = { [workspace]: 'file:./workspace.tgz' }
+  await writeFile(manifest, JSON.stringify({ type: 'module', dependencies: { ...dependencies, [component]: 'file:' + file } }))
+  assert.equal(run(add(file)).status, 23)
+  await writeFile(manifest, JSON.stringify({ type: 'module', dependencies }))
+  await writeFile(join(profile, 'node_modules', workspace, 'cordis.patch.yml'), '- id: ' + component + '\n  disabled: false\n')
+  assert.equal(run(add(file)).status, 23)
 })
 
 test('无关安装、整包、其他 Profile 和其他命令原样执行，跳过重复入口并保留退出状态和信号', async t => {

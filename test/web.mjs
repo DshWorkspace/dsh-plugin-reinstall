@@ -10,6 +10,7 @@ import pkg from '../package.json' with { type: 'json' }
 import { endpoint, progressType } from '../src/source.js'
 import { bundleFixture, component, dependency, fixture, name, path, terminal, terminalPath, workspace } from './fixture.mjs'
 import { testCli } from './cli-web.mjs'
+import { addPlugin, protectionMode, testConflicts } from './conflicts-web.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const runtime = join(root, '.runtime')
@@ -23,8 +24,9 @@ const dsh = env.DSH_BIN ?? 'dsh'
 const profile = join(home, 'profiles/web')
 const bundled = process.argv.includes('--bundle')
 const cli = process.argv.includes('--cli')
-const subject = bundled ? workspace : cli ? pkg.name : name
-const archive = join(home, bundled ? 'dsh-workspace.tgz' : '测试 package.tgz')
+const conflicts = process.argv.includes('--conflicts')
+const subject = bundled ? workspace : (cli || conflicts) ? pkg.name : name
+const archive = join(home, bundled ? workspace + '.tgz' : '测试 package.tgz')
 const artifact = join(root, 'artifacts', pkg.name + '-' + pkg.version + '.tgz')
 const manifest = async () => JSON.parse(await readFile(join(profile, 'package.json')))
 let host, exited, browser, page
@@ -36,7 +38,7 @@ const tryFile = file => page.evaluate(path => window.tryReinstallFile(path), fil
 // 窄屏收起的侧栏也有 dialog 角色，只有打开的模态弹框拥有 aria-modal。
 const dialog = () => page.locator('[role="dialog"][aria-modal="true"]')
 
-async function start(locale = 'en-US') {
+async function start(locale = 'en-US', mode = 'ask') {
   host = spawn(dsh, ['web', '--no-open', '--host', '127.0.0.1', '--port', '0'], {
     cwd: home, env, stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -54,11 +56,14 @@ async function start(locale = 'en-US') {
   })
   await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort())
   await page.goto(url)
+  // 初次自动登记保护时会同步锁文件，等 Host 完成后再取各场景的初始快照。
+  if (process.platform === 'linux') assert.equal(await protectionMode(page), mode)
   const welcome = page.getByRole('button', { name: /^(Continue|继续)$/ })
   const plugins = page.getByText(/^(Plugins|插件)$/).first()
   await page.addLocatorHandler(welcome, () => welcome.click())
-  await plugins.click()
+  await plugins.click({ timeout: 30000 })
   await card().waitFor()
+  return page
 }
 
 async function stop() {
@@ -132,7 +137,7 @@ async function testComponents() {
   const update = async (marker, options, title, diagnostic) => {
     await fixture(file, marker, { packageName: component, ...options })
     assert.equal(await tryFile(file), true)
-    await dialog().getByText('DSH Workspace component', { exact: true }).waitFor()
+    await dialog().getByText(new RegExp(workspace)).first().waitFor()
     await finish(title, diagnostic)
     assert.deepEqual(await terminalIds(), before)
     assert.deepEqual(await snapshot(), baseline)
@@ -152,7 +157,7 @@ async function testComponents() {
   assert.notDeepEqual(await readFile(target), original)
   assert.deepEqual(await readFile(old), original, '不能写穿旧文件的硬链接')
   for (const change of [{ dependencies: { missing: '1.0.0' } }, { row: 'dsh-changed' }]) {
-    await update('incompatible', change, 'Could not reinstall. Original installation unchanged.', /Rebuild dsh-workspace/i)
+    await update('incompatible', change, 'Could not reinstall. Original installation unchanged.', new RegExp('Rebuild ' + workspace, 'i'))
     await check('host-only', 'ui-only')
   }
   await update('broken', { fail: true }, 'Reinstall failed. Original installation restored.')
@@ -296,10 +301,7 @@ async function testStandalone() {
   assert.deepEqual(await manifest(), before)
   console.log('详情页同路径同版本替换通过')
 
-  if (!await button('Add plugin').isVisible()) await button('Back to plugins').click()
-  await button('Add plugin').click()
-  await page.getByRole('textbox', { name: 'Package name or address' }).fill(archive)
-  await button('Install').click()
+  await addPlugin(page, archive)
   await button('Retry').waitFor()
   await button('Reinstall', dialog()).waitFor()
   await button('Retry').click()
@@ -421,7 +423,10 @@ async function testStandalone() {
 
 try {
   browser = await chromium.launch({ executablePath: env.CHROMIUM_BIN, env, headless: true })
-  if (cli) {
+  if (conflicts) {
+    await testConflicts({ home, profile, artifact, install, start, stop, openDetail, tryFile })
+    assert.deepEqual(errors, [])
+  } else if (cli) {
     if (bundled) await installBundle()
     else await install(artifact)
     await testCli({

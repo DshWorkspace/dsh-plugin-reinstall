@@ -17,8 +17,8 @@ await writeFile('dist/client.js', js + `, meta: () => ({ stylesheets: { 'client.
 await Promise.all(['host', 'cli', 'guard'].map(name => build({
   entryPoints: ['src/' + name + '.js'], outfile: 'dist/' + name + '.mjs', bundle: true, platform: 'node', format: 'esm',
   // yaml 的 Node 入口使用 CommonJS 加载内置模块。
-  banner: { js: name === 'host' ? "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
-    : name === 'cli' ? '#!/usr/bin/env node' : '' },
+  banner: { js: (name === 'cli' ? '#!/usr/bin/env node\n' : '') +
+    "import { createRequire as createCjsRequire } from 'node:module'; const require = createCjsRequire(import.meta.url);" },
 })))
 for (const name of ['tar', 'yaml', 'minizlib', 'minipass', '@isaacs/fs-minipass', 'chownr', 'yallist', '@deepseek-ai/dsh-client-ui-plugin-manager']) {
   const dir = 'node_modules/' + name

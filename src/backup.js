@@ -1,6 +1,19 @@
 import { constants } from 'node:fs'
 import { cp, mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { snapshot } from './cli-files.js'
+
+const activeBackup = (dir, pid) => join(dir, '.plugin-manager', 'previous-bundle-' + pid + '.json')
+
+/** 仅在本次持锁的 pnpm add 期间指出已移走的包，不扫描其他历史或恢复失败的备份。 */
+export async function previousBundle(dir, name) {
+  const record = await snapshot(activeBackup(dir, process.ppid))
+  if (!record) return
+  const saved = JSON.parse(record.text)
+  if (saved.name === name && /^reinstall-[a-zA-Z0-9]+$/.test(saved.directory)) {
+    return join(dir, '.plugin-manager', saved.directory)
+  }
+}
 
 export async function backupDirectory(dir) {
   const parent = join(dir, '.plugin-manager')
@@ -24,6 +37,11 @@ export async function backup(dir, name, manager) {
     return {
       path, target,
       hasLockfile: files.get(join(dir, 'pnpm-lock.yaml')) !== undefined,
+      async install(run) {
+        const record = activeBackup(dir, process.pid)
+        await writeFile(record, JSON.stringify({ name, directory: basename(path) }), { flag: 'wx', mode: 0o600 })
+        try { return await run() } finally { await rm(record, { force: true }) }
+      },
       async restore() {
         await manager.restoreFiles(files)
         // 清除新版独有文件。只在失败时复制旧包，依赖恢复或旧版启动失败时仍有原件。
