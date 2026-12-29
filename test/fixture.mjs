@@ -5,33 +5,33 @@ import pkg from '../package.json' with { type: 'json' }
 
 export const name = 'dsh-example-sample'
 export const path = '/api/reinstall-sample'
+export const workspace = 'dsh-workspace'
+export const component = 'dsh-fixes'
+export const terminal = 'dsh-global-terminal'
+export const terminalPath = '/api/reinstall-terminal'
+
+const patch = names => '- insert:\n' + names.map(id => '    - id: ' + id + '\n      name: ' + id + '\n').join('')
 
 /** 使用 npm 的 package/ 归档布局。标记同时由实际 Host 路由和 Web 插槽提供。 */
-export async function fixture(file, marker, {
-  version = '1.0.0', packageName = name, dependencies, engines, fail = false, client = marker, reinstaller,
-} = {}) {
+export async function fixture(file, marker, options) {
   const cwd = file + '.contents'
-  const dir = join(cwd, 'package')
+  await sample(join(cwd, 'package'), marker, options)
+  await create({ cwd, file, gzip: true }, ['package'])
+}
+
+async function pluginFiles(dir, packageName, { version = '1.0.0', dependencies, engines, row = packageName } = {}) {
   await mkdir(dir, { recursive: true })
   const manifest = {
     name: packageName, version, type: 'module', dependencies, engines,
-    exports: { '.': './host.js', './client': './client.js', './package.json': './package.json' },
+    exports: { '.': './host.js', './client': './client.js', './package.json': './package.json', './cordis.patch.yml': './cordis.patch.yml' },
     dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web' } },
   }
-  let patch = '- insert:\n'
-  if (reinstaller) {
-    // 按正式归档布局嵌入重装器，标记在新版客户端脚本运行后才可见。
-    const plugin = join(dir, 'node_modules', pkg.name)
-    await mkdir(plugin, { recursive: true })
-    await extract({ file: reinstaller.artifact, cwd: plugin, strip: 1 })
-    manifest.dependencies = { [pkg.name]: pkg.version }
-    manifest.bundleDependencies = [pkg.name]
-    patch += '    - id: ' + pkg.name + '\n      name: ' + pkg.name + '\n'
-    await appendFile(join(plugin, pkg.exports['./client']), '\nwindow.reinstallMarker = ' + JSON.stringify(marker) + '\n')
-    if (reinstaller.fail) await appendFile(join(plugin, pkg.exports['.']), '\nthrow new Error("embedded startup failure")\n')
-  }
   await writeFile(join(dir, 'package.json'), JSON.stringify(manifest))
-  await writeFile(join(dir, 'cordis.patch.yml'), patch + '    - id: ' + name + '\n      name: ' + name + '\n')
+  await writeFile(join(dir, 'cordis.patch.yml'), patch([row]))
+}
+
+async function sample(dir, marker, { packageName = name, fail = false, client = marker, ...options } = {}) {
+  await pluginFiles(dir, packageName, options)
   await writeFile(join(dir, 'host.js'), `
     import { existsSync } from 'node:fs'
     import { setTimeout } from 'node:timers/promises'
@@ -49,7 +49,7 @@ export async function fixture(file, marker, {
     }
   `)
   await writeFile(join(dir, 'client.js'), `
-    window.__ModuleLoader__.load({ id: '${name}', factory: () => ({
+    window.__ModuleLoader__.load({ id: '${packageName}', factory: () => ({
       inject: ['slots', 'remote', 'remote.pluginManager'],
       apply(ctx) {
         // 模拟文件增强的调用方，使用当前 Profile 的真实包列表。
@@ -57,16 +57,58 @@ export async function fixture(file, marker, {
           window.tryReinstallFile = async file => {
             const bundles = await ctx.remote.pluginManager.listBundles({})
             if (!bundles.ok) throw new Error(bundles.error.message)
-            return ctx.get('pluginReinstall').tryReinstall(file, bundles.value)
+            return await ctx.get('pluginReinstall').tryReinstall(file, bundles.value, new AbortController().signal)
           }
           return () => { delete window.tryReinstallFile }
         })
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay', id: '${name}'
+          name: 'shell.overlay', id: '${packageName}'
         }, () => 'client-${client}'))
       }
     }) })
   `)
+}
+
+/** 总包只提供插件行，三个模块都从随包依赖加载。终端默认关闭，由测试 Profile 显式开启。 */
+export async function bundleFixture(file, artifact, marker, failure) {
+  const cwd = file + '.contents'
+  const dir = join(cwd, 'package')
+  const modules = join(dir, 'node_modules')
+  const plugin = join(modules, pkg.name)
+  await mkdir(plugin, { recursive: true })
+  await extract({ file: artifact, cwd: plugin, strip: 1 })
+  await appendFile(join(plugin, pkg.exports['./client']), '\nwindow.reinstallMarker = ' + JSON.stringify(marker) + '\n')
+  if (failure === 'reinstaller') await appendFile(join(plugin, pkg.exports['.']), '\nthrow new Error("embedded startup failure")\n')
+  await sample(join(modules, component), marker, { packageName: component, fail: failure === 'sample' })
+  await pluginFiles(join(modules, terminal), terminal)
+  // 每次 apply 都重新分配，区分实例被重建和原进程继续运行，即使版本和文件都没变。
+  await writeFile(join(modules, terminal, 'host.js'), `
+    import { randomUUID } from 'node:crypto'
+    export const inject = ['connection']
+    export function apply(ctx) {
+      const id = randomUUID()
+      ctx.effect(() => ctx.connection.fetch.register({
+        path: '${terminalPath}', methods: ['GET'], requestBody: 'buffered',
+        async fetch() { return new Response(id) }
+      }))
+    }
+  `)
+  await writeFile(join(modules, terminal, 'client.js'), `
+    window.__ModuleLoader__.load({ id: '${terminal}', factory: () => ({
+      apply(ctx) {
+        window.terminalId = crypto.randomUUID()
+        ctx.effect(() => () => { delete window.terminalId })
+      }
+    }) })
+  `)
+  const dependencies = { [component]: '1.0.0', [pkg.name]: pkg.version, [terminal]: '1.0.0' }
+  const bundleDependencies = Object.keys(dependencies)
+  await writeFile(join(dir, 'package.json'), JSON.stringify({
+    name: workspace, version: '0.0.0', private: true, dependencies, bundleDependencies,
+    exports: { './package.json': './package.json', './cordis.patch.yml': './cordis.patch.yml' },
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }))
+  await writeFile(join(dir, 'cordis.patch.yml'), patch(bundleDependencies) + '      disabled: true\n')
   await create({ cwd, file, gzip: true }, ['package'])
 }
 

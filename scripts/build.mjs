@@ -15,8 +15,10 @@ await mkdir('dist', { recursive: true })
 await writeFile('dist/client.js', js + `, meta: () => ({ stylesheets: { 'client.css': { text: () => ${JSON.stringify(css)} } } }) });\n`)
 await build({
   entryPoints: ['src/host.js'], outfile: 'dist/host.mjs', bundle: true, platform: 'node', format: 'esm',
+  // yaml 的 Node 入口使用 CommonJS 加载内置模块。
+  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
 })
-for (const name of ['tar', 'minizlib', 'minipass', '@isaacs/fs-minipass', 'chownr', 'yallist', '@deepseek-ai/dsh-client-ui-plugin-manager']) {
+for (const name of ['tar', 'yaml', 'minizlib', 'minipass', '@isaacs/fs-minipass', 'chownr', 'yallist', '@deepseek-ai/dsh-client-ui-plugin-manager']) {
   const dir = 'node_modules/' + name
   const license = (await readdir(dir)).find(file => /^license(\.md)?$/i.test(file))
   await copyFile(dir + '/' + license, 'dist/LICENSE-' + name.replace('/', '-') + '.txt')

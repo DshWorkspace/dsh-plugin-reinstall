@@ -2,13 +2,17 @@ import { constants } from 'node:fs'
 import { cp, mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
+export async function backupDirectory(dir) {
+  const parent = join(dir, '.plugin-manager')
+  await mkdir(parent, { recursive: true })
+  return mkdtemp(join(parent, 'reinstall-'))
+}
+
 /** 仅在持有 Profile 写锁时使用。原归档已被覆盖，保留旧插件目录也能让 pnpm 重新落盘。
  * 只移动目标包，作用域目录内的其他插件保持原位。 */
 export async function backup(dir, name, manager) {
   const target = join(dir, 'node_modules', name)
-  const parent = join(dir, '.plugin-manager')
-  await mkdir(parent, { recursive: true })
-  const path = await mkdtemp(join(parent, 'reinstall-'))
+  const path = await backupDirectory(dir)
   const saved = join(path, 'node_modules', name)
   try {
     const files = await manager.readRestoredFiles()

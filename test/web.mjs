@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
 import pkg from '../package.json' with { type: 'json' }
 import { endpoint, progressType } from '../src/source.js'
-import { dependency, fixture, name, path } from './fixture.mjs'
+import { bundleFixture, component, dependency, fixture, name, path, terminal, terminalPath, workspace } from './fixture.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const runtime = join(root, '.runtime')
@@ -20,14 +20,17 @@ const env = { ...process.env, HOME: home, TMPDIR: home, DSH_HOME: home, CODEX_HO
   CI: '1', DEEPSEEK_API_KEY: 'test', DEEPSEEK_BASE_URL: 'http://127.0.0.1:9' }
 const dsh = env.DSH_BIN ?? 'dsh'
 const profile = join(home, 'profiles/web')
-const archive = join(home, '测试 package.tgz')
+const bundled = process.argv.includes('--bundle')
+const subject = bundled ? workspace : name
+const archive = join(home, bundled ? 'dsh-workspace.tgz' : '测试 package.tgz')
 const artifact = join(root, 'artifacts', pkg.name + '-' + pkg.version + '.tgz')
 const manifest = async () => JSON.parse(await readFile(join(profile, 'package.json')))
 let host, exited, browser, page
 const errors = []
 const button = (label, scope = page) => scope.getByRole('button', { name: label, exact: true })
-const card = () => page.locator('[data-plugin-package="' + name + '"]')
-const detail = () => page.locator('[data-plugin-detail="' + name + '"]')
+const card = () => page.locator('[data-plugin-package="' + subject + '"]')
+const detail = () => page.locator('[data-plugin-detail="' + subject + '"]')
+const tryFile = file => page.evaluate(path => window.tryReinstallFile(path), file)
 // 窄屏收起的侧栏也有 dialog 角色，只有打开的模态弹框拥有 aria-modal。
 const dialog = () => page.locator('[role="dialog"][aria-modal="true"]')
 
@@ -40,6 +43,7 @@ async function start(locale = 'en-US') {
   const lines = createInterface({ input: host.stdout, signal: AbortSignal.timeout(30000) })
   for await (const line of lines) if (line.startsWith('dsh web: ')) { url = line.slice(9); break }
   assert.ok(url, 'DSH 未启动')
+  assert.notEqual(new URL(url).port, '3080')
   page = await browser.newPage({ locale, viewport: { width: 1320, height: 900 } })
   page.setDefaultTimeout(7500)
   page.on('pageerror', e => errors.push(e.message))
@@ -99,22 +103,103 @@ async function install(...files) {
   await promisify(execFile)(dsh, args, { cwd: home, env })
 }
 
+/** 模拟已启用的 Global Terminal，以两个 apply 实例的身份检查无关行没有被卸载再重建。 */
+async function terminalIds() {
+  return page.evaluate(async path => {
+    const response = await fetch(path)
+    if (!response.ok || !window.terminalId) throw new Error('Missing terminal instance')
+    return { host: await response.text(), client: window.terminalId }
+  }, terminalPath)
+}
+
+async function testComponents() {
+  const directory = join(home, 'dsh-source', 'artifacts')
+  await mkdir(directory, { recursive: true })
+  const file = join(directory, '任意文件名.tgz')
+  const modules = join(profile, 'node_modules', workspace, 'node_modules')
+  const old = join(home, 'shared-host.js')
+  const target = join(modules, component, 'host.js')
+  await link(target, old)
+  const original = await readFile(old)
+  const before = await terminalIds()
+  const untouched = join(modules, terminal, 'client.js')
+  const previous = await stat(untouched)
+  const files = [archive, ...['package.json', 'pnpm-lock.yaml', 'cordis.patch.yml'].map(file => join(profile, file))]
+  const snapshot = () => Promise.all(files.map(file => readFile(file)))
+  const baseline = await snapshot()
+  const update = async (marker, options, title, diagnostic) => {
+    await fixture(file, marker, { packageName: component, ...options })
+    assert.equal(await tryFile(file), true)
+    await dialog().getByText('DSH Workspace component', { exact: true }).waitFor()
+    await finish(title, diagnostic)
+    assert.deepEqual(await terminalIds(), before)
+    assert.deepEqual(await snapshot(), baseline)
+  }
+
+  await fixture(file, 'other', { packageName: 'dsh-mobile' })
+  assert.equal(await tryFile(file), false, '未收录的包应交回原生安装')
+  const client = join(modules, component, 'client.js')
+  const hostInode = (await stat(target)).ino
+  await update('first', { client: 'ui-only' })
+  await check('first', 'ui-only')
+  assert.equal((await stat(target)).ino, hostInode, '只改 Client 时应保留原 Host 文件')
+  const clientStat = await stat(client)
+  await update('host-only', { client: 'ui-only' })
+  assert.equal((await stat(client)).ctimeMs, clientStat.ctimeMs, '只改 Host 时应保留原 Client 文件')
+  await check('host-only', 'ui-only')
+  assert.notDeepEqual(await readFile(target), original)
+  assert.deepEqual(await readFile(old), original, '不能写穿旧文件的硬链接')
+  for (const change of [{ dependencies: { missing: '1.0.0' } }, { row: 'dsh-changed' }]) {
+    await update('incompatible', change, 'Could not reinstall. Original installation unchanged.', /Rebuild dsh-workspace/i)
+    await check('host-only', 'ui-only')
+  }
+  await update('broken', { fail: true }, 'Reinstall failed. Original installation restored.')
+  await check('host-only', 'ui-only')
+  assert.equal((await stat(untouched)).ctimeMs, previous.ctimeMs)
+  console.log('组件同版本 Client 和 Host 分别更新、拒绝依赖与加载变化、启动失败回退、其他组件保持运行通过')
+
+  await stop()
+  await start()
+  await check('host-only', 'ui-only')
+  await openDetail()
+  const toggle = page.locator('[data-plugin-row$=":' + terminal + '"]').getByRole('switch')
+  await toggle.click()
+  await page.waitForFunction(() => !window.terminalId)
+  const off = await readFile(files.at(-1))
+  await fixture(file, 'disabled', { packageName: terminal })
+  assert.equal(await tryFile(file), true)
+  await finish('Reinstalled and still disabled')
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+  assert.equal(await page.evaluate(async path => (await fetch(path)).status, terminalPath), 404)
+  assert.deepEqual(await readFile(files.at(-1)), off)
+  assert.deepEqual(await readFile(untouched), await readFile(file + '.contents/package/client.js'))
+  await reinstall()
+  await check('first')
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+  await toggle.click()
+  await page.waitForFunction(() => window.terminalId)
+  await terminalIds()
+  assert.deepEqual(await readFile(target), original)
+  assert.deepEqual(await readFile(archive), baseline[0])
+  console.log('组件重启后保留、重装原总包还原归档内容通过')
+}
+
 /** 重装器和被更新的行在同一个包内。新客户端要能接续旧请求，成功和回退后都可再次重装。 */
 async function testBundle() {
-  const bundle = (marker, failure) => fixture(archive, marker, {
-    reinstaller: { artifact, fail: failure === 'reinstaller' }, fail: failure === 'sample',
-  })
+  const bundle = (marker, failure) => bundleFixture(archive, artifact, marker, failure)
   const current = async marker => {
     await page.waitForFunction(value => window.reinstallMarker === value, marker)
     await check(marker)
   }
   await bundle('first')
   await install(archive)
+  await writeFile(join(profile, 'cordis.patch.yml'),
+    '- id: ' + terminal + '\n  disabled: false\n- id: ' + component + '\n  config:\n    value: 42\n')
   const before = await manifest()
   assert.equal(before.dependencies[pkg.name], undefined)
   await start()
   await current('first')
-  await openDetail()
+  await testComponents()
   await bundle('second')
   await begin()
   await current('second')
@@ -254,7 +339,6 @@ async function testStandalone() {
   console.log('错误来源、兼容性拒绝、安装失败和启动失败回退通过')
 
   await fixture(archive, 'deps', { dependencies })
-  const tryFile = file => page.evaluate(path => window.tryReinstallFile(path), file)
   assert.equal(await tryFile(artifact), false)
   assert.equal(await tryFile(archive), true)
   await button('Run in background').click()
@@ -330,7 +414,7 @@ async function testStandalone() {
 
 try {
   browser = await chromium.launch({ executablePath: env.CHROMIUM_BIN, env, headless: true })
-  if (process.argv.includes('--bundle')) await testBundle()
+  if (bundled) await testBundle()
   else await testStandalone()
 } catch (error) {
   if (page && !page.isClosed()) console.error((await page.locator('body').innerText()).slice(-850))

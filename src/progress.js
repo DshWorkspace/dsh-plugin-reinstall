@@ -1,4 +1,4 @@
-import { endpoint, progressType } from './source.js'
+import { endpoint, progressType, workspaceTarget } from './source.js'
 
 /** 进度行可能被网络拆分或合并。只有 Host 给出的最终状态才能确认结果，断流不代表完成。 */
 export async function readProgress(response, update) {
@@ -32,13 +32,38 @@ export function run(pkg, progress) {
   return true
 }
 
-async function start({ name, source }, progress) {
-  progress.set({ name, source, status: 'running', phase: 'starting' })
+function submit(body, signal) {
+  return fetch(new URL(endpoint.slice(1), document.baseURI), {
+    method: 'POST', headers: { 'content-type': 'application/json', accept: progressType },
+    body: JSON.stringify(body), signal,
+  })
+}
+
+/** 只有明确等待异步结果的文件菜单才走预检。只有 Host 明确确认非成员时才交回原生安装。 */
+export async function tryComponent(path, packages, progress, signal) {
+  const source = 'file:' + path
+  const owner = workspaceTarget(source, packages)
+  if (!owner) return false
+  const workspaceSource = owner.source
+  let result
   try {
-    const response = await fetch(new URL(endpoint.slice(1), document.baseURI), {
-      method: 'POST', headers: { 'content-type': 'application/json', accept: progressType },
-      body: JSON.stringify({ name, source }),
-    })
+    const response = await submit({ inspect: true, source, workspaceSource }, signal)
+    result = await response.json()
+  } catch (error) {
+    if (signal.aborted) return true
+    throw error
+  }
+  if (signal.aborted || run(undefined, progress)) return true
+  if (result.status === 'unmatched') return false
+  if (result.status === 'matched') return run({ name: result.name, source, workspaceSource }, progress)
+  progress.set({ name: owner.name, source, ...result })
+  return true
+}
+
+async function start({ name, source, workspaceSource }, progress) {
+  progress.set({ name, source, workspaceSource, status: 'running', phase: 'starting' })
+  try {
+    const response = await submit({ name, source, workspaceSource })
     const result = await readProgress(response, ({ phase, log }) => {
       const task = progress.getSnapshot()
       if (phase) progress.set({ ...task, phase })

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { duplicateTarget, localPackage, localTarget, plugin } from './source.js'
-import { run } from './progress.js'
+import { run, tryComponent } from './progress.js'
 import { ReinstallDialog } from './ReinstallDialog.jsx'
 
 export const inject = ['slots', 'locale', 'remoteAccess']
@@ -12,6 +12,7 @@ const labels = {
   zh: {
     backup: '备份目录', view: '查看重装进度', result: '查看结果', hide: '在后台继续',
     starting: '正在准备重装…', checking: '正在检查来源和安装包…', backingUp: '正在备份原安装…',
+    component: 'DSH Workspace 组件', replacing: '正在替换组件文件…', rebuild: '请重新打包全家桶（dsh-workspace）并重装总包。',
     installing: '正在安装插件和依赖…', verifying: '正在核验安装文件…',
     applying: '正在应用配置…', restoring: '正在恢复原安装…', waiting: '等待 pnpm 输出…',
     reinstall: '重装', running: '正在重装…', applied: '重装成功', disabled: '已重装，保持停用',
@@ -22,6 +23,7 @@ const labels = {
   en: {
     backup: 'Backup directory', view: 'View reinstall progress', result: 'View result', hide: 'Run in background',
     starting: 'Preparing to reinstall…', checking: 'Checking the source and archive…', backingUp: 'Backing up the installation…',
+    component: 'DSH Workspace component', replacing: 'Replacing component files…', rebuild: 'Rebuild dsh-workspace and reinstall the entire bundle.',
     installing: 'Installing the plugin and dependencies…', verifying: 'Verifying installed files…',
     applying: 'Applying configuration…', restoring: 'Restoring the previous installation…', waiting: 'Waiting for pnpm output…',
     reinstall: 'Reinstall', running: 'Reinstalling…', applied: 'Reinstalled', disabled: 'Reinstalled and still disabled',
@@ -34,14 +36,14 @@ const labels = {
 function Reinstall({ pkg, progress, t, close }) {
   const running = useSyncExternalStore(progress.subscribe, () => {
     const task = progress.getSnapshot()
-    return task?.status === 'running' ? task.name : null
+    return task?.status === 'running' ? task.workspaceSource ?? task.source : null
   })
   return <Button size="sm" variant="outline" title={pkg.source.slice(5)}
     icon={close ? undefined : <IconRefreshOutlineRegular size={13} />}
-    disabled={running !== null && running !== pkg.name} onClick={() => {
+    disabled={running !== null && running !== pkg.source} onClick={() => {
       close?.()
       run(pkg, progress)
-    }}>{t(running === pkg.name ? 'view' : 'reinstall')}</Button>
+    }}>{t(running === pkg.source ? 'view' : 'reinstall')}</Button>
 }
 
 function Detail({ subject, usePluginManager, ...props }) {
@@ -92,8 +94,9 @@ export function apply(ctx) {
       yield ctx.reflect.provide('pluginReinstall', {
         /** 用户主动安装时传入 Host 路径和当前 Profile 的 listBundles 结果。
          * 返回 true 表示已接管，最终结果由进度弹框报告，调用方不再提交普通安装。 */
-        tryReinstall(path, packages) {
-          return run(localTarget(path, packages), progress)
+        tryReinstall(path, packages, signal) {
+          if (run(localTarget(path, packages), progress)) return true
+          return signal ? tryComponent(path, packages, progress, signal) : false
         },
       })
     })
