@@ -2,28 +2,43 @@ import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, normalize, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { parse } from 'yaml'
 import { inspectArchive, unpackComponent } from './archive.js'
 import { workspace, workspaceTarget } from './source.js'
 
 const manifestAt = async dir => JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
 
-/** 只允许文件菜单支持的 Host 归档。预检不授予写权限，安装时在 Profile 锁内重新判断。 */
-export async function componentTarget(ctx, source, workspaceSource, name) {
+async function installedWorkspace(profile) {
+  const dir = join(profile, 'node_modules', workspace)
+  if (await realpath(dir) !== dir) throw new Error('Workspace directory is linked')
+  const bundle = await manifestAt(dir)
+  if (bundle.name !== workspace || !Array.isArray(bundle.bundleDependencies)) throw new Error('Invalid workspace manifest')
+  return { dir, bundle }
+}
+
+/** CLI 只在原 dsh 取得写锁前排除无关包。成员身份、加载位置和归档都要由 Host 在锁内重新核对。 */
+export async function workspaceMember(profile, name) {
+  const { dependencies } = await manifestAt(profile)
+  if (!Object.hasOwn(dependencies ?? {}, workspace) || name === workspace) return false
+  const { bundle } = await installedWorkspace(profile)
+  if (!bundle.bundleDependencies.includes(name)) return false
+  if (Object.hasOwn(dependencies, name)) throw new Error('Ambiguous component source')
+  if (!/^file:.*\.(?:tgz|tar\.gz)$/i.test(dependencies[workspace])) throw new Error('Expected a local dsh-workspace archive')
+  return true
+}
+
+/** Web 沿用文件菜单的前缀限制。本机 CLI 可用任意文件名，两者在写锁内重新核对归档。 */
+export async function componentTarget(ctx, source, workspaceSource, name, fromCli = false) {
   const manager = ctx.pluginManager
   const packages = await manager.listBundles()
   const owner = workspaceTarget(source, packages)
   if (!owner || owner.source !== workspaceSource || owner.error) throw new Error('Workspace source unavailable or changed')
   const file = source.slice(5)
   if (!source.startsWith('file:') || !isAbsolute(file) || !/\.(?:tgz|tar\.gz)$/i.test(file)
-    || !normalize(file).split(sep).some(part => /^dsh-/i.test(part)) || !(await stat(file)).isFile()) {
+    || (!fromCli && !normalize(file).split(sep).some(part => /^dsh-/i.test(part))) || !(await stat(file)).isFile()) {
     throw new Error('Expected a local plugin archive')
   }
   const profile = await realpath(ctx.profileContext.dir)
-  const dir = join(profile, 'node_modules', workspace)
-  if (await realpath(dir) !== dir) throw new Error('Workspace directory is linked')
-  const bundle = await manifestAt(dir)
-  if (bundle.name !== workspace || !Array.isArray(bundle.bundleDependencies)) throw new Error('Invalid workspace manifest')
+  const { dir, bundle } = await installedWorkspace(profile)
   const archive = await inspectArchive(file, name)
   const id = archive.manifest.name
   const rows = owner.rows.filter(row => row.rowId === id || row.moduleName === id)
@@ -81,6 +96,8 @@ export async function stageComponent(component, staged) {
     if (typeof entry !== 'string' || !archive.files.has(entry.replace(/^\.\//, ''))) throw new Error('Missing entry — ' + entry)
   }
   await unpackComponent(component.file, staged, archive)
+  // CLI 只需要预读 npm 清单，不把补丁解析器打进命令入口。
+  const { parse } = await import('yaml')
   const readPatch = async dir => parse(await readFile(join(dir, next.dsh.bundle.patch), 'utf8'))
   const [before, after] = await Promise.all([readPatch(target), readPatch(staged)])
   const row = before?.[0]?.insert?.[0]

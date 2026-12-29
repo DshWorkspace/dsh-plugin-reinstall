@@ -13,11 +13,13 @@ const client = await build({
 const [js, css] = ['js', 'css'].map(ext => client.outputFiles.find(file => file.path.endsWith('.' + ext)).text)
 await mkdir('dist', { recursive: true })
 await writeFile('dist/client.js', js + `, meta: () => ({ stylesheets: { 'client.css': { text: () => ${JSON.stringify(css)} } } }) });\n`)
-await build({
-  entryPoints: ['src/host.js'], outfile: 'dist/host.mjs', bundle: true, platform: 'node', format: 'esm',
+// 包装入口可独立于安装树运行，不向 Profile 的 node_modules/.bin 注册命令。
+await Promise.all(['host', 'cli', 'guard'].map(name => build({
+  entryPoints: ['src/' + name + '.js'], outfile: 'dist/' + name + '.mjs', bundle: true, platform: 'node', format: 'esm',
   // yaml 的 Node 入口使用 CommonJS 加载内置模块。
-  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
-})
+  banner: { js: name === 'host' ? "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+    : name === 'cli' ? '#!/usr/bin/env node' : '' },
+})))
 for (const name of ['tar', 'yaml', 'minizlib', 'minipass', '@isaacs/fs-minipass', 'chownr', 'yallist', '@deepseek-ai/dsh-client-ui-plugin-manager']) {
   const dir = 'node_modules/' + name
   const license = (await readdir(dir)).find(file => /^license(\.md)?$/i.test(file))

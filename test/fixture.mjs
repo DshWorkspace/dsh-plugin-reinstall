@@ -9,6 +9,7 @@ export const workspace = 'dsh-workspace'
 export const component = 'dsh-fixes'
 export const terminal = 'dsh-global-terminal'
 export const terminalPath = '/api/reinstall-terminal'
+export const shellPath = '/api/reinstall-shell'
 
 const patch = names => '- insert:\n' + names.map(id => '    - id: ' + id + '\n      name: ' + id + '\n').join('')
 
@@ -78,6 +79,13 @@ export async function bundleFixture(file, artifact, marker, failure) {
   await mkdir(plugin, { recursive: true })
   await extract({ file: artifact, cwd: plugin, strip: 1 })
   await appendFile(join(plugin, pkg.exports['./client']), '\nwindow.reinstallMarker = ' + JSON.stringify(marker) + '\n')
+  // CLI 单组件自更新需确实替换 Host，覆盖持有本机连接的插件自身被卸载的场景。
+  await appendFile(join(plugin, pkg.exports['.']), `
+    // 模拟装入整包时 Client 先于 Host 的路由恢复。
+    if ((await import('node:fs')).existsSync(process.env.DSH_HOME + '/slow-reinstaller')) {
+      await (await import('node:timers/promises')).setTimeout(1500)
+    }
+  `)
   if (failure === 'reinstaller') await appendFile(join(plugin, pkg.exports['.']), '\nthrow new Error("embedded startup failure")\n')
   await sample(join(modules, component), marker, { packageName: component, fail: failure === 'sample' })
   await pluginFiles(join(modules, terminal), terminal)
@@ -87,6 +95,16 @@ export async function bundleFixture(file, artifact, marker, failure) {
     export const inject = ['connection']
     export function apply(ctx) {
       const id = randomUUID()
+      // 通过真实的 DSH Shell 服务检查命令位置，只执行固定探针。
+      ctx.effect(() => ctx.connection.fetch.register({
+        path: '${shellPath}', methods: ['GET'], requestBody: 'buffered',
+        async fetch() {
+          const shell = ctx.get('shell')
+          const spec = shell.resolve({ command: 'command -v dsh', dshEnv: ctx.get('shellEnv').collect({}) })
+          const result = await (await shell.execute(spec)).result()
+          return new Response((result.stdout.text || result.stderr.text).trim())
+        }
+      }))
       ctx.effect(() => ctx.connection.fetch.register({
         path: '${terminalPath}', methods: ['GET'], requestBody: 'buffered',
         async fetch() { return new Response(id) }

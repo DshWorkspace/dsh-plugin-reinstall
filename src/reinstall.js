@@ -8,7 +8,7 @@ import { backupComponent } from './component-files.js'
 
 /** 回退时重装器自己可能已被卸载。用仍持有写锁的管理器订阅本次命令的日志，
  * 并在命令结束时显式解除订阅，避免在旧插件上下文里创建 effect。 */
-async function runPnpm(manager, args, report, expected) {
+export async function runPnpm(manager, args, report, expected) {
   const requestId = randomUUID()
   const stop = report && manager.ownerContext.on('plugin-manager/install-log', chunk => {
     if (chunk.requestId !== requestId) return
@@ -47,7 +47,7 @@ async function installBundle(manager, target, source, report) {
 }
 
 /** DSH 的 change 持有与 CLI 共用的写锁，结算时清缓存并通知所有管理页。 */
-export async function reinstall(ctx, name, source, report, workspaceSource) {
+export async function reinstall(ctx, name, source, report, workspaceSource, cliSignal) {
   const manager = ctx.pluginManager
   const component = workspaceSource !== undefined
   let failure = 'unchanged'
@@ -55,8 +55,9 @@ export async function reinstall(ctx, name, source, report, workspaceSource) {
   let rebuild
   let target
   const result = await manager.change(async change => {
+    cliSignal?.throwIfAborted()
     report?.({ phase: 'checking' })
-    target = component ? await componentTarget(ctx, source, workspaceSource, name) : await bundleTarget(manager, name, source)
+    target = component ? await componentTarget(ctx, source, workspaceSource, name, !!cliSignal) : await bundleTarget(manager, name, source)
     const { enabled, archive } = target
     const dir = ctx.profileContext.dir
     report?.({ phase: 'backingUp' })
@@ -65,6 +66,8 @@ export async function reinstall(ctx, name, source, report, workspaceSource) {
     const reload = () => component ? manager.publishAndReload(enabled ? [name] : [])
       : manager.configure(() => manager.publishAndReload(enabled ? manager.bundleRows(name).map(row => row.id) : []))
     const apply = async () => {
+      // CLI 可能在等待文件锁或 HMR 队列时离开。写入开始后必须完整提交或恢复。
+      cliSignal?.throwIfAborted()
       let applying = false
       try {
         report?.({ phase: component ? 'replacing' : 'installing' })

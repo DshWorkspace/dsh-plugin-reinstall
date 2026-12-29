@@ -47,7 +47,7 @@ async function profile(t) {
     runPnpm: assert.fail,
   }
   const ctx = { pluginManager: manager, profileContext: { dir } }
-  const update = () => reinstall(ctx, component, source, undefined, workspaceSource)
+  const update = signal => reinstall(ctx, component, source, undefined, workspaceSource, signal)
   const inspect = () => componentTarget(ctx, source, workspaceSource)
   const repack = () => create({ file, cwd: file + '.contents', gzip: true }, ['package'])
   return { dir, target, file, owner, manager, resolver, update, inspect, repack }
@@ -134,4 +134,18 @@ test('同一安装树增删资源时保留嵌套依赖，恢复不完整时保�
   assert.ok(!(await readdir(saved)).includes('node_modules'))
   assert.equal((await stat(dependency)).ctimeMs, initial.ctimeMs)
   assert.equal(await readFile(dependency, 'utf8'), 'original')
+})
+
+test('CLI 在等待 HMR 时断开不再写入，开始写入后仍完成应用', async t => {
+  const { manager, target, update } = await profile(t)
+  const host = join(target, 'host.js')
+  const before = await readFile(host)
+  const first = new AbortController()
+  manager.configure = action => { first.abort(); return action() }
+  assert.equal((await update(first.signal)).status, 'unchanged')
+  assert.deepEqual(await readFile(host), before)
+  const second = new AbortController()
+  manager.publishAndReload = () => { second.abort(); return {} }
+  assert.equal((await update(second.signal)).status, 'applied')
+  assert.notDeepEqual(await readFile(host), before)
 })

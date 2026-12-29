@@ -27,6 +27,7 @@
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
     "test:web": "node test/web.mjs && node test/web.mjs --bundle",
+    "test:cli": "node test/web.mjs --cli && node test/web.mjs --cli --bundle",
     "prepack": "npm run build",
     "package:plugin": "node scripts/package.mjs"
   },

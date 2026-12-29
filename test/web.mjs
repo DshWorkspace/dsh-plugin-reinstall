@@ -9,6 +9,7 @@ import { chromium } from 'playwright-core'
 import pkg from '../package.json' with { type: 'json' }
 import { endpoint, progressType } from '../src/source.js'
 import { bundleFixture, component, dependency, fixture, name, path, terminal, terminalPath, workspace } from './fixture.mjs'
+import { testCli } from './cli-web.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const runtime = join(root, '.runtime')
@@ -21,7 +22,8 @@ const env = { ...process.env, HOME: home, TMPDIR: home, DSH_HOME: home, CODEX_HO
 const dsh = env.DSH_BIN ?? 'dsh'
 const profile = join(home, 'profiles/web')
 const bundled = process.argv.includes('--bundle')
-const subject = bundled ? workspace : name
+const cli = process.argv.includes('--cli')
+const subject = bundled ? workspace : cli ? pkg.name : name
 const archive = join(home, bundled ? 'dsh-workspace.tgz' : '测试 package.tgz')
 const artifact = join(root, 'artifacts', pkg.name + '-' + pkg.version + '.tgz')
 const manifest = async () => JSON.parse(await readFile(join(profile, 'package.json')))
@@ -184,17 +186,22 @@ async function testComponents() {
   console.log('组件重启后保留、重装原总包还原归档内容通过')
 }
 
-/** 重装器和被更新的行在同一个包内。新客户端要能接续旧请求，成功和回退后都可再次重装。 */
-async function testBundle() {
-  const bundle = (marker, failure) => bundleFixture(archive, artifact, marker, failure)
-  const current = async marker => {
-    await page.waitForFunction(value => window.reinstallMarker === value, marker)
-    await check(marker)
-  }
+const bundle = (marker, failure) => bundleFixture(archive, artifact, marker, failure)
+
+async function installBundle() {
   await bundle('first')
   await install(archive)
   await writeFile(join(profile, 'cordis.patch.yml'),
     '- id: ' + terminal + '\n  disabled: false\n- id: ' + component + '\n  config:\n    value: 42\n')
+}
+
+/** 重装器和被更新的行在同一个包内。新客户端要能接续旧请求，成功和回退后都可再次重装。 */
+async function testBundle() {
+  const current = async marker => {
+    await page.waitForFunction(value => window.reinstallMarker === value, marker)
+    await check(marker)
+  }
+  await installBundle()
   const before = await manifest()
   assert.equal(before.dependencies[pkg.name], undefined)
   await start()
@@ -414,7 +421,19 @@ async function testStandalone() {
 
 try {
   browser = await chromium.launch({ executablePath: env.CHROMIUM_BIN, env, headless: true })
-  if (bundled) await testBundle()
+  if (cli) {
+    if (bundled) await installBundle()
+    else await install(artifact)
+    await testCli({
+      env, profile, dsh, artifact, archive, bundle: bundled && bundle, check, terminalIds, begin, finish, stop,
+      async open() {
+        await start()
+        await openDetail()
+        return page
+      },
+    })
+    assert.deepEqual(errors, [])
+  } else if (bundled) await testBundle()
   else await testStandalone()
 } catch (error) {
   if (page && !page.isClosed()) console.error((await page.locator('body').innerText()).slice(-850))

@@ -4,12 +4,16 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { duplicateTarget, localPackage, localTarget, plugin } from './source.js'
 import { run, tryComponent } from './progress.js'
+import { CliSwitch } from './CliSwitch.jsx'
 import { ReinstallDialog } from './ReinstallDialog.jsx'
 
 export const inject = ['slots', 'locale', 'remoteAccess']
 const progressKey = Symbol.for(plugin + '.progress')
 const labels = {
   zh: {
+    cli: '命令行组件更新', cliSaving: '正在同步命令入口和安装保护…',
+    cliHelp: '允许本机同一账号下可写此 Profile 的进程更新总包组件。新启动的本地子进程优先使用以下目录中的 dsh。',
+    cliFiles: '同步此 Profile 的 pnpm-workspace.yaml 和 pnpm-lock.yaml，阻止重复安装。卸载前请先关闭。',
     backup: '备份目录', view: '查看重装进度', result: '查看结果', hide: '在后台继续',
     starting: '正在准备重装…', checking: '正在检查来源和安装包…', backingUp: '正在备份原安装…',
     component: 'DSH Workspace 组件', replacing: '正在替换组件文件…', rebuild: '请重新打包全家桶（dsh-workspace）并重装总包。',
@@ -21,6 +25,9 @@ const labels = {
     recoveryFailed: '重装失败，未能完整恢复，请检查备份', error: '未能确认重装结果，请刷新插件列表',
   },
   en: {
+    cli: 'Command-line component updates', cliSaving: 'Updating the command and installation protection…',
+    cliHelp: 'Allow local processes running as this user with write access to this profile to update bundle components. New local child processes prefer dsh in this directory.',
+    cliFiles: 'Updates pnpm-workspace.yaml and pnpm-lock.yaml in this profile to prevent duplicate installs. Turn off before uninstalling.',
     backup: 'Backup directory', view: 'View reinstall progress', result: 'View result', hide: 'Run in background',
     starting: 'Preparing to reinstall…', checking: 'Checking the source and archive…', backingUp: 'Backing up the installation…',
     component: 'DSH Workspace component', replacing: 'Replacing component files…', rebuild: 'Rebuild dsh-workspace and reinstall the entire bundle.',
@@ -88,6 +95,9 @@ export function apply(ctx) {
         name: 'plugins.detail.actions', id: plugin, locale: plugin,
         inject,
       }, Detail)
+      yield ctx.slots.register({
+        name: 'plugins.detail.section', id: plugin, locale: plugin, inject,
+      }, CliSwitch)
       yield ctx.slots.register({
         name: 'shell.overlay', id: plugin, locale: plugin, inject: () => ({ ...inject(), close: manager.closeInstall, managerText }),
       }, Overlay)

@@ -1,6 +1,7 @@
-import { endpoint, plugin, progressType } from './source.js'
+import { cliEndpoint, endpoint, plugin, progressType, workspaceTarget } from './source.js'
 import { reinstall } from './reinstall.js'
 import { componentTarget } from './workspace.js'
+import { cliService } from './cli-service.js'
 
 export const inject = ['connection', 'pluginManager', 'profileContext']
 const busy = Symbol.for(plugin + '.busy')
@@ -32,9 +33,38 @@ function progressResponse(run) {
 }
 
 /** Connection 的精确路由仅允许当前 Host 的所有者。新归档只允许替换核实过的本地总包组件。 */
-export function apply(ctx) {
+export async function apply(ctx) {
   // 组合包替换了本路由时，旧请求可能还在回退。互斥与 Host 同作用域。
   const root = ctx[ctx.constructor.root]
+  // CLI、开关和 Web 安装共用互斥。流式响应开始发送并不代表操作已经结束。
+  async function exclusive(task) {
+    if (root[busy]) return { status: 'busy' }
+    root[busy] = true
+    try { return await task() } finally { delete root[busy] }
+  }
+  if (process.platform === 'linux') {
+    const cli = await cliService(ctx, (file, name, signal) => exclusive(async () => {
+      const source = 'file:' + file
+      const owner = workspaceTarget(source, await ctx.pluginManager.listBundles())
+      if (!owner) return { status: 'unmatched' }
+      // CLI 不能指定安装目录或升级为整包操作。实际包名、组件和来源由同一重装流程在锁内核对。
+      return reinstall(ctx, name, source, undefined, owner.source, signal)
+    }))
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: cliEndpoint, methods: ['POST'], requestBody: 'buffered',
+      async fetch(request) {
+        if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return new Response(null, { status: 415 })
+        const body = await request.json().catch(() => null)
+        if (body?.action === 'status') return Response.json(cli.status())
+        if (typeof body?.enabled !== 'boolean' || body.dir !== cli.status().dir) return new Response(null, { status: 400 })
+        try {
+          return Response.json(await exclusive(() => cli.setEnabled(body.enabled)))
+        } catch (error) {
+          return Response.json({ ...cli.status(), message: error.message })
+        }
+      },
+    }))
+  }
   ctx.effect(() => ctx.connection.fetch.register({
     path: endpoint, methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
@@ -53,9 +83,7 @@ export function apply(ctx) {
         }
       }
       if (!body.name || typeof body.name !== 'string') return new Response(null, { status: 400 })
-      root[busy] = true
-      // 流式响应会在任务结束前返回，互斥必须跟随重装任务的生命周期。
-      const run = report => reinstall(ctx, body.name, body.source, report, body.workspaceSource).finally(() => { delete root[busy] })
+      const run = report => exclusive(() => reinstall(ctx, body.name, body.source, report, body.workspaceSource))
       if (request.headers.get('accept') === progressType) return progressResponse(run)
       try {
         return Response.json(await run())
