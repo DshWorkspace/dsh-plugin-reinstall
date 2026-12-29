@@ -9,16 +9,17 @@ function applyFiles(manager, name, enabled) {
   return manager.configure(() => manager.publishAndReload(enabled ? manager.bundleRows(name).map(row => row.id) : []))
 }
 
-/** 同一 Host 上的普通安装也会发出日志。只转发本次请求的输出。 */
-async function runPnpm(ctx, args, report, expected) {
+/** 回退时重装器自己可能已被卸载。用仍持有写锁的管理器订阅本次命令的日志，
+ * 并在命令结束时显式解除订阅，避免在旧插件上下文里创建 effect。 */
+async function runPnpm(manager, args, report, expected) {
   const requestId = randomUUID()
-  const stop = report && ctx.on('plugin-manager/install-log', chunk => {
+  const stop = report && manager.ownerContext.on('plugin-manager/install-log', chunk => {
     if (chunk.requestId !== requestId) return
     const { argv, cwd, text, exitCode } = chunk
     report({ log: { command: argv.join(' '), cwd, output: text, exitCode } })
   })
   try {
-    const run = await ctx.pluginManager.runPnpm(args, undefined, requestId, expected)
+    const run = await manager.runPnpm(args, undefined, requestId, expected)
     if (run.exitCode !== 0 || run.timedOut) {
       // DSH 对找不到的本地依赖可能只报告 unknown，保留 pnpm 原因供开发者定位。
       const diagnostic = run.output.split(/\r?\n/).find(line => /^\[E|^.*ERR_PNPM|^dsh: installation rejected/.test(line))
@@ -48,7 +49,7 @@ export async function reinstall(ctx, name, source, report) {
     let applying = false
     try {
       report?.({ phase: 'installing' })
-      await runPnpm(ctx, ['add', file], report, archive.expected)
+      await runPnpm(manager, ['add', file], report, archive.expected)
       report?.({ phase: 'verifying' })
       await archive.verify(saved.target)
       const [installed] = await manager.listBundles({ names: [name] })
@@ -67,7 +68,7 @@ export async function reinstall(ctx, name, source, report) {
         await saved.restore()
         // 先放回旧包，再按原锁文件恢复依赖。仅凭清单会重新解析已被覆盖的本地归档。
         if (!saved.hasLockfile) throw new Error('Cannot restore dependencies without the original pnpm-lock.yaml')
-        await runPnpm(ctx, ['install', '--frozen-lockfile'], report)
+        await runPnpm(manager, ['install', '--frozen-lockfile'], report)
         if (applying) {
           const recovery = await applyFiles(manager, name, enabled)
           if (recovery.restartReason) throw new Error(recovery.restartReason)

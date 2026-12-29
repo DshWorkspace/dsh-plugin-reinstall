@@ -26,7 +26,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:web": "node test/web.mjs",
+    "test:web": "node test/web.mjs && node test/web.mjs --bundle",
     "prepack": "npm run build",
     "package:plugin": "node scripts/package.mjs"
   },

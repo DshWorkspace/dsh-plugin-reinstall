@@ -7,6 +7,7 @@ import { run } from './progress.js'
 import { ReinstallDialog } from './ReinstallDialog.jsx'
 
 export const inject = ['slots', 'locale', 'remoteAccess']
+const progressKey = Symbol.for(plugin + '.progress')
 const labels = {
   zh: {
     backup: '备份目录', view: '查看重装进度', result: '查看结果', hide: '在后台继续',
@@ -69,10 +70,11 @@ function Overlay({ usePluginManager, progress, close, t, managerText }) {
   </>
 }
 
-/** 各入口共用同一份进度，权限撤销或停用时由 Cordis 一并释放。 */
+/** 组合包热替换会重新执行 apply，发起重装的旧请求仍在消费响应流。
+ * 进度只保留在当前页面的 Cordis 根上下文。新组件接续订阅，关闭结果时清空日志。 */
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(plugin, labels))
-  const progress = createSnapshotStore(null)
+  const progress = ctx[ctx.constructor.root][progressKey] ??= createSnapshotStore(null)
   ctx.remoteAccess.whenAccess('pluginManager/installBundle', function* () {
     yield ctx.slots.inject('plugins.detail.actions', function* () {
       const entry = ctx.slots.entries('main').find(item => item.options.key === 'plugins')

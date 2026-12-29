@@ -94,17 +94,60 @@ async function reinstall(title, diagnostic) {
   await finish(title, diagnostic)
 }
 
-try {
+async function install(...files) {
+  const args = ['plugin', '--profile', 'web', 'add', ...files, '--offline', '--ignore-scripts']
+  await promisify(execFile)(dsh, args, { cwd: home, env })
+}
+
+/** 重装器和被更新的行在同一个包内。新客户端要能接续旧请求，成功和回退后都可再次重装。 */
+async function testBundle() {
+  const bundle = (marker, failure) => fixture(archive, marker, {
+    reinstaller: { artifact, fail: failure === 'reinstaller' }, fail: failure === 'sample',
+  })
+  const current = async marker => {
+    await page.waitForFunction(value => window.reinstallMarker === value, marker)
+    await check(marker)
+  }
+  await bundle('first')
+  await install(archive)
+  const before = await manifest()
+  assert.equal(before.dependencies[pkg.name], undefined)
+  await start()
+  await current('first')
+  await openDetail()
+  await bundle('second')
+  await begin()
+  await current('second')
+  await finish()
+  const restored = 'Reinstall failed. Original installation restored.'
+  for (const failure of ['sample', 'reinstaller']) {
+    await bundle('broken-' + failure, failure)
+    await begin()
+    await dialog().getByText(restored).waitFor()
+    await current('second')
+    await button('Show install details').click()
+    await dialog().getByText(/pnpm install --frozen-lockfile/).first().waitFor()
+    await finish(restored)
+  }
+  await bundle('third')
+  await begin()
+  await button('Run in background').click()
+  await current('third')
+  await button('View result').click()
+  await finish()
+  assert.deepEqual(await manifest(), before)
+  assert.deepEqual(errors, [])
+  console.log('内置重装器热替换后结果弹框、启动失败恢复和连续后台重装通过')
+}
+
+async function testStandalone() {
   await fixture(archive, 'first')
-  const args = ['plugin', '--profile', 'web', 'add', archive]
-  args.push(artifact)
-  await promisify(execFile)(dsh, [...args, '--offline', '--ignore-scripts'], { cwd: home, env })
+  await install(archive, artifact)
   const before = await manifest()
   const patch = join(profile, 'cordis.patch.yml')
   const data = join(profile, 'sample-data.json')
   await writeFile(patch, '[]\n')
   await writeFile(data, '{"value":42}')
-  browser = await chromium.launch({ executablePath: env.CHROMIUM_BIN, env, headless: true })
   await start()
   await check('first')
   for (const item of [{ name, source: 'file:' + artifact }, { name: pkg.name, source: before.dependencies[pkg.name] }]) {
@@ -283,6 +326,12 @@ try {
   assert.deepEqual(await readFile(saved), await readFile(join(profile, 'node_modules', name, 'host.js')))
   assert.deepEqual(errors, [])
   console.log('旧版本也无法启动时保留备份并显示恢复位置')
+}
+
+try {
+  browser = await chromium.launch({ executablePath: env.CHROMIUM_BIN, env, headless: true })
+  if (process.argv.includes('--bundle')) await testBundle()
+  else await testStandalone()
 } catch (error) {
   if (page && !page.isClosed()) console.error((await page.locator('body').innerText()).slice(-850))
   throw error

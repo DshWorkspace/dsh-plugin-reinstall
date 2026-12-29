@@ -1,12 +1,15 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { create } from 'tar'
+import { create, extract } from 'tar'
+import pkg from '../package.json' with { type: 'json' }
 
 export const name = 'dsh-example-sample'
 export const path = '/api/reinstall-sample'
 
 /** 使用 npm 的 package/ 归档布局。标记同时由实际 Host 路由和 Web 插槽提供。 */
-export async function fixture(file, marker, { version = '1.0.0', packageName = name, dependencies, engines, fail = false, client = marker } = {}) {
+export async function fixture(file, marker, {
+  version = '1.0.0', packageName = name, dependencies, engines, fail = false, client = marker, reinstaller,
+} = {}) {
   const cwd = file + '.contents'
   const dir = join(cwd, 'package')
   await mkdir(dir, { recursive: true })
@@ -15,8 +18,20 @@ export async function fixture(file, marker, { version = '1.0.0', packageName = n
     exports: { '.': './host.js', './client': './client.js', './package.json': './package.json' },
     dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web' } },
   }
+  let patch = '- insert:\n'
+  if (reinstaller) {
+    // 按正式归档布局嵌入重装器，标记在新版客户端脚本运行后才可见。
+    const plugin = join(dir, 'node_modules', pkg.name)
+    await mkdir(plugin, { recursive: true })
+    await extract({ file: reinstaller.artifact, cwd: plugin, strip: 1 })
+    manifest.dependencies = { [pkg.name]: pkg.version }
+    manifest.bundleDependencies = [pkg.name]
+    patch += '    - id: ' + pkg.name + '\n      name: ' + pkg.name + '\n'
+    await appendFile(join(plugin, pkg.exports['./client']), '\nwindow.reinstallMarker = ' + JSON.stringify(marker) + '\n')
+    if (reinstaller.fail) await appendFile(join(plugin, pkg.exports['.']), '\nthrow new Error("embedded startup failure")\n')
+  }
   await writeFile(join(dir, 'package.json'), JSON.stringify(manifest))
-  await writeFile(join(dir, 'cordis.patch.yml'), '- insert:\n    - id: ' + name + '\n      name: ' + name + '\n')
+  await writeFile(join(dir, 'cordis.patch.yml'), patch + '    - id: ' + name + '\n      name: ' + name + '\n')
   await writeFile(join(dir, 'host.js'), `
     import { existsSync } from 'node:fs'
     import { setTimeout } from 'node:timers/promises'
