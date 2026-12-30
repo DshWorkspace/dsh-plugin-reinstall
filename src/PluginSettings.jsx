@@ -89,7 +89,7 @@ function SettingsForm({ progress, t }) {
       <div className={row.rowText}>
         <div className={row.title}>{t('cli')}</div>
         <div className={row.description}>{t('cliHelp')}</div>
-        <code className={css.subjectSpec}>{state.bin}</code>
+        <code className={css.subjectSpec}>{state.bin}/dsh</code>
       </div>
       <Switch label={t('cli')} checked={!!state.enabled} disabled={disabled} onChange={enabled => change({ enabled })} />
     </div>}

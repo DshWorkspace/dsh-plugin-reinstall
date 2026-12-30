@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, readdir, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { digest, snapshot, writeAtomic } from './cli-files.js'
-import { plugin } from './source.js'
+import { constants } from 'node:fs'
+import { access, lstat, readdir, rename, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { privateDirectory } from './cli-connection.js'
+import { digest, readEntry, snapshot, writeAtomic } from './cli-files.js'
+import { cliFlags, plugin } from './source.js'
+import { embeddedComponent } from './workspace.js'
 
 const lifetime = 5 * 60 * 1000
 const receipt = (dir, id) => join(dir, plugin, 'conflict-' + id + '.json')
@@ -84,6 +88,33 @@ async function approvedRequest(dir) {
   return JSON.parse(permit.text).id
 }
 
+// 只输出可直接粘贴到本地 shell 的参数。安装路径可能包含空格、单引号或命令替换字符。
+const quote = value => /^[\w./-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'"
+
+/** 只给包装入口能接管的单包添加请求提供命令。用已核对的归档路径，避免回显其他参数或凭据。 */
+async function componentHint(dir, conflicts, identity) {
+  if (process.platform !== 'linux' || basename(dirname(dir)) !== 'profiles' || conflicts.length !== 1) return ''
+  const args = process.argv.slice(2)
+  const rest = args.filter(arg => !cliFlags.includes(arg))
+  const changed = identity.filter(item => item.changed)
+  if (rest.length !== 2 || rest[0] !== 'add' || changed.length !== 1) return ''
+  const { alias, name, file } = changed[0]
+  if (!file || alias !== name || conflicts[0].component !== name || /[\x00-\x1f\x7f]/.test(dir + file)) return ''
+  const match = await embeddedComponent(dir, 'file:' + file, name)
+  if (!match?.owner || !conflicts[0].providers.includes(match.owner)) return ''
+
+  const data = await privateDirectory(dir)
+  const hint = '\n' + name + ' 已由 ' + match.owner + ' 提供。'
+  if (!await readEntry(data)) return hint + '如需更新该组件，请在「本地插件重装」设置中开启「命令行组件更新」。'
+  const entry = join(data, 'bin/dsh')
+  await access(entry, constants.X_OK)
+  const home = dirname(dirname(dir))
+  const prefix = home === join(homedir(), '.dsh') ? '' : 'DSH_HOME=' + quote(home) + ' '
+  const flags = args.filter(arg => cliFlags.includes(arg))
+  const command = [entry, 'plugin', '--profile', basename(dir), 'add', file, ...flags].map(quote).join(' ')
+  return hint + '如需更新该组件，请在对应的 DSH Web 在线时执行以下命令，无需修改 PATH。\n' + prefix + command
+}
+
 /** pnpm 已经解析完本次完整依赖集合，放行范围不能大于所有者看到的范围。 */
 export async function enforceConflicts(dir, conflicts, identity) {
   const id = await approvedRequest(dir)
@@ -102,7 +133,9 @@ export async function enforceConflicts(dir, conflicts, identity) {
   if (!conflicts.length) return
   const token = await issueConflict(dir, conflicts, mode, identity)
   const list = conflicts.map(item => item.component + ' (' + item.providers.join(' / ') + ')').join('、')
-  const retry = mode === 'ask' ? '\n若确认仍要安装，仅在本次重试命令前加 DSH_REINSTALL_ALLOW_CONFLICT=' + token : ''
+  // 提示不可用时仍保留原冲突及其确认标识，不能影响拦截或 Web 向导。
+  const hint = await componentHint(dir, conflicts, identity).catch(() => '')
+  const retry = mode === 'ask' ? '\n仅当确认要新增重复来源时，才在原安装命令前加 DSH_REINSTALL_ALLOW_CONFLICT=' + token : ''
   throw new Error('插件来源冲突，未安装 ' + list + '。请前往插件管理检查已有来源。' +
-    ' [DSH_CONFLICT=' + token + ']' + retry)
+    ' [DSH_CONFLICT=' + token + ']' + hint + retry)
 }

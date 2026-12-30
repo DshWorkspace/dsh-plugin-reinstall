@@ -5,7 +5,7 @@ import { basename, delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inspectArchive } from './archive.js'
 import { requestUpdate } from './cli-connection.js'
-import { plugin } from './source.js'
+import { cliFlags, plugin } from './source.js'
 import { embeddedComponent } from './workspace.js'
 
 /** 当前入口在 <Profile>/dsh-plugin-reinstall/bin。按调用时的 PATH 查找原命令，
@@ -72,7 +72,7 @@ async function update(args) {
   const profile = separate ? args[2] : args[1]?.match(/^--profile=(.+)$/)?.[1]
   const dir = resolve(import.meta.dirname, '../..')
   if (profile !== basename(dir)) return false
-  const rest = args.slice(separate ? 3 : 2).filter(arg => arg !== '--offline' && arg !== '--ignore-scripts')
+  const rest = args.slice(separate ? 3 : 2).filter(arg => !cliFlags.includes(arg))
   const add = rest.indexOf('add')
   if (add < 0 || (add > 0 && !rest[0].startsWith('-'))) return false
   for (const arg of rest.slice(add + 1)) {

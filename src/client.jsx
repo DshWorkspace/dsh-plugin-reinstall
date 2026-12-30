@@ -13,7 +13,7 @@ const progressKey = Symbol.for(plugin + '.progress')
 const labels = {
   zh: {
     cli: '命令行组件更新', cliSaving: '正在同步命令入口和安装保护…',
-    cliHelp: '允许本机同一账号下可写此 Profile 的进程更新总包组件。新启动的本地子进程优先使用以下目录中的 dsh。',
+    cliHelp: '允许本机同一账号下可写此 Profile 的进程更新组合包组件。开启后，继承 DSH Web 环境的新终端会优先使用此入口。其他终端和 Agent 可直接用下方绝对路径替换命令开头的 dsh，无需修改 PATH。',
     protection: '重复安装保护', ask: '询问', block: '始终阻止', off: '关闭',
     protectionHelp: '阻止同一插件新增重复来源。「询问」允许你确认后继续本次安装。保护会同步当前 Profile 的 pnpm 配置和锁文件，卸载前请先关闭。',
     guardUnavailable: 'pnpm 保护未就绪。右键更新和 Web 冲突提示仍可用，原生安装或命令行可能无法提前拦截。',
@@ -32,7 +32,7 @@ const labels = {
   },
   en: {
     cli: 'Command-line component updates', cliSaving: 'Updating the command and installation protection…',
-    cliHelp: 'Allow local processes running as this user with write access to this profile to update bundle components. New local child processes prefer dsh in this directory.',
+    cliHelp: 'Allow local processes running as this user with write access to this profile to update bundle components. New terminals that inherit the DSH Web environment prefer this command. In other terminals and agents, replace dsh at the start of the command with the full path below. No PATH changes are needed.',
     protection: 'Duplicate installation protection', ask: 'Ask', block: 'Always block', off: 'Off',
     protectionHelp: 'Prevent duplicate plugin sources. Ask lets you confirm one install. Protection updates this profile’s pnpm settings and lockfile. Turn off before uninstalling.',
     guardUnavailable: 'pnpm protection is unavailable. File menu updates and Web warnings still work. Native and command-line installs may proceed without a prior warning.',
