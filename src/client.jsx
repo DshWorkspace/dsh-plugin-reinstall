@@ -4,8 +4,8 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { Button, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { duplicateTarget, localPackage, localTarget, plugin } from './source.js'
 import { run, tryComponent } from './progress.js'
-import { PluginSettings } from './PluginSettings.jsx'
-import { ConflictPrompt, InstalledConflicts, failureId } from './ConflictNotice.jsx'
+import { registerSettings } from './PluginSettings.jsx'
+import { ConflictPrompt, InstalledConflicts, PackageConflicts, failureId } from './ConflictNotice.jsx'
 import { ReinstallDialog } from './ReinstallDialog.jsx'
 
 export const inject = ['slots', 'locale', 'remoteAccess', 'pluginNavigation']
@@ -113,9 +113,10 @@ export function apply(ctx) {
         name: 'plugins.detail.actions', id: plugin, locale: plugin,
         inject,
       }, Detail)
+      yield registerSettings(ctx.slots, manager.hooks.pluginManager, progress)
       yield ctx.slots.register({
         name: 'plugins.detail.section', id: plugin, locale: plugin, inject,
-      }, PluginSettings)
+      }, PackageConflicts)
       yield ctx.slots.register({
         name: 'shell.overlay', id: plugin, locale: plugin, inject: () => ({ ...inject(), manager, navigation: ctx.pluginNavigation, managerText }),
       }, Overlay)

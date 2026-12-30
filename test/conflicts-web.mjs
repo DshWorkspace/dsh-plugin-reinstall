@@ -7,7 +7,8 @@ import { component, disabledBundle, fixture, name, terminal, workspace } from '.
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 const modal = page => page.locator('[role="dialog"][aria-modal="true"]')
 const force = 'Install anyway (once)'
-const protection = page => page.getByRole('combobox', { name: 'Duplicate installation protection', exact: true })
+const protection = page => button(page, 'Duplicate installation protection')
+const modes = { ask: 'Ask', block: 'Always block', off: 'Off' }
 
 export async function protectionMode(page) {
   return page.evaluate(async url => {
@@ -66,11 +67,9 @@ export async function testConflicts({ home, profile, artifact, install, start, s
   const setMode = async mode => {
     if (!await button(page, 'Add plugin').isVisible()) await button(page, 'Back to plugins').click()
     await openDetail()
-    await protection(page).selectOption(mode)
-    await page.waitForFunction(value => {
-      const field = document.querySelector('select[aria-label="Duplicate installation protection"]')
-      return field?.value === value && !field.disabled
-    }, mode)
+    await protection(page).click()
+    await page.getByRole('menuitem', { name: modes[mode], exact: true }).click()
+    await protection(page).and(page.locator(':enabled')).filter({ hasText: modes[mode] }).waitFor({ timeout: 30000 })
     assert.equal(await protectionMode(page), mode)
   }
   const dismiss = async action => {
@@ -87,7 +86,12 @@ export async function testConflicts({ home, profile, artifact, install, start, s
     await modal(page).waitFor({ state: 'hidden' })
   }
   await openDetail()
-  assert.equal(await protection(page).inputValue(), 'ask')
+  assert.equal(await protection(page).innerText(), modes.ask)
+  await protection(page).press('Enter')
+  await page.getByRole('menuitem', { name: modes.block, exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await protection(page).and(page.locator('[aria-expanded="false"]')).waitFor()
+  assert.equal(await protectionMode(page), 'ask')
   assert.equal(await page.getByRole('switch', { name: 'Command-line component updates', exact: true }).isChecked(), false)
   await assert.rejects(lstat(join(profile, plugin, 'bin/dsh')), { code: 'ENOENT' })
 
@@ -160,7 +164,7 @@ export async function testConflicts({ home, profile, artifact, install, start, s
   await stop()
   page = await start('en-US', 'off')
   await openDetail()
-  assert.equal(await protection(page).inputValue(), 'off')
+  assert.equal(await protection(page).innerText(), modes.off)
   assert.equal(await tryFile(reverse), false)
   await addPlugin(page, second)
   await completed(terminal, second)

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from '@deepseek-ai/dsh-client-ui-plugin-manager/src/client/PluginManagerPage.module.css'
@@ -114,17 +114,33 @@ export function ConflictPrompt({ task, id, manager, navigation, usePluginManager
   return task ? <Modal open title={t('conflict')} onClose={cancel}>{content}</Modal> : createPortal(content, failure.area)
 }
 
-/** 新下载的包可能到安装后才能读取完整声明。在原生向导提供启用操作前展示实际冲突。 */
-export function InstalledConflicts({ name, packages, t }) {
-  const [state, setState] = useState()
+/** 包列表刷新或重装完成后重新核对实际来源，向导和详情只展示当前包涉及的冲突。 */
+function useRelatedConflicts(name, packages, running) {
+  const [conflicts, setConflicts] = useState()
   useEffect(() => {
+    if (!name || running) return
     let active = true
     settings({ action: 'details' }).then(result => {
-      const area = document.querySelector('[role="dialog"] [data-install-phase="done"] [role="status"]')?.parentElement?.parentElement
-      const conflicts = result?.conflicts?.filter(item => item.providers.includes(name))
-      if (active && area && conflicts?.length) setState({ area, conflicts })
+      if (active) setConflicts(result?.conflicts)
     }).catch(() => {})
     return () => { active = false }
-  }, [name])
-  return state && createPortal(<ConflictNotice conflicts={state.conflicts} packages={packages} t={t} />, state.area)
+  }, [name, packages, running])
+  return conflicts?.filter(item => item.providers.includes(name))
+}
+
+/** 冲突提示属于实际涉及的包，包括停用的包，独立于重装器自己的配置入口。 */
+export function PackageConflicts({ subject, usePluginManager, progress, t }) {
+  const packages = usePluginManager(state => state.packages)
+  const pkg = subject.kind === 'bundle' && packages.find(item => item.name === subject.pkg.name)
+  const running = useSyncExternalStore(progress.subscribe, () => progress.getSnapshot()?.status === 'running')
+  const conflicts = useRelatedConflicts(pkg?.enabled || pkg?.installed ? pkg.name : undefined, packages, running)
+  return <ConflictNotice conflicts={conflicts} packages={packages} t={t} />
+}
+
+/** 新下载的包可能到安装后才能读取完整声明。在原生向导提供启用操作前展示实际冲突。 */
+export function InstalledConflicts({ name, packages, t }) {
+  const conflicts = useRelatedConflicts(name, packages)
+  if (!conflicts?.length) return null
+  const area = document.querySelector('[role="dialog"] [data-install-phase="done"] [role="status"]')?.parentElement?.parentElement
+  return area && createPortal(<ConflictNotice conflicts={conflicts} packages={packages} t={t} />, area)
 }

@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
 import { plugin } from '../src/source.js'
-import { component, fixture, name, shellPath } from './fixture.mjs'
+import { component, fixture, name, shellPath, workspace } from './fixture.mjs'
 import { expectConflict, addPlugin, protectionMode } from './conflicts-web.mjs'
 
 const run = promisify(execFile)
@@ -36,8 +36,38 @@ export async function testCli({ env, profile, dsh, artifact, archive, bundle, op
   const shellCommand = () => page.evaluate(async path => (await fetch(path)).text(), shellPath)
   const originalCommand = bundle && await shellCommand()
   const toggle = checked => page.getByRole('switch', { name: 'Command-line component updates', exact: true, checked })
+  const row = () => page.locator(`[data-plugin-row-detail="${workspace}#${plugin}"]`)
+  async function openSettings() {
+    if (bundle) {
+      const configure = page.locator(`[data-plugin-row$=":${plugin}"]`).getByRole('button', { name: /^Configure / })
+      await configure.waitFor()
+      assert.equal(await toggle().count(), 0, '总包外层不应再显示组件设置')
+      await configure.click()
+      await row().waitFor()
+    }
+    const config = page.locator('[data-plugin-config]')
+    await config.getByRole('switch', { name: 'Command-line component updates' }).waitFor()
+    const path = config.getByText(entry, { exact: true })
+    assert.equal(await path.evaluate(el => getComputedStyle(el).fontSize), '12px')
+    assert.equal(await config.getByText(/^Allow local processes/).evaluate(el => getComputedStyle(el).fontSize), '12px')
+  }
+  const back = () => row().getByRole('button', { name: /^Back to / }).click()
+  await openSettings()
   await toggle(false).waitFor()
   assert.equal(await toggle().count(), 1)
+  const font = await page.addStyleTag({ content: 'body { --dsh-font-family-code: ReinstallMono; }' })
+  const path = page.getByText(entry, { exact: true })
+  assert.match(await path.evaluate(el => getComputedStyle(el).fontFamily), /^ReinstallMono,/)
+  await font.evaluate(el => el.remove())
+  if (!bundle && await page.locator('[data-package-info]').count()) {
+    // 0.4 窄屏下信息与设置分别占一个标签，切换时原生配置保持挂载。
+    await page.setViewportSize({ width: 790, height: 900 })
+    await page.locator('[role=tab][id$="-information"]').click()
+    await toggle().waitFor({ state: 'hidden' })
+    await page.locator('[role=tab][id$="-settings"]').click()
+    await toggle(false).waitFor()
+    await page.setViewportSize({ width: 1320, height: 900 })
+  }
   await absent(binary)
   await toggle(false).click()
   await toggle(true).waitFor({ timeout: 30000 })
@@ -48,6 +78,7 @@ export async function testCli({ env, profile, dsh, artifact, archive, bundle, op
     assert.equal(JSON.parse(await readFile(installed(name))).name, name)
     console.log('单装时在重装器详情启用，原命令从当前工作目录安装无关包通过')
   } else {
+    await back()
     assert.equal(await shellCommand(), binary)
     const lock = join(profile, 'pnpm-lock.yaml')
     const manifest = join(profile, 'package.json')
@@ -102,14 +133,18 @@ export async function testCli({ env, profile, dsh, artifact, archive, bundle, op
     await rejected(pnpm(), /dsh-fixes/)
     await unchanged()
     page = await open()
+    await openSettings()
     await toggle(true).waitFor()
+    await back()
     assert.equal(await shellCommand(), binary)
     await check('cli-host', 'cli-ui')
     await writeFile(join(env.DSH_HOME, 'slow-reinstaller'), '')
     await begin()
     await finish()
     await check('first')
+    await openSettings()
     await toggle(true).waitFor()
+    await back()
     console.log('Host 离线保护、重启保留开关和组件、重装原总包还原通过')
 
     // 在临时 Profile 的测试归档内制造启动失败。保护启用时原锁文件必须仍能冻结恢复。
@@ -123,6 +158,7 @@ export async function testCli({ env, profile, dsh, artifact, archive, bundle, op
     await finish(restored)
     await check('first')
     await writeFile(archive, original)
+    await openSettings()
     await toggle(true).waitFor()
     await pack('after-recovery')
     await cli(add(file))

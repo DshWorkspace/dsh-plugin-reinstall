@@ -34,6 +34,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/dsh-client-ui-plugin-manager": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-settings-general": "0.3.0-rc.2",
     "esbuild": "0.27.4",
     "playwright-core": "1.64.1",
     "tar": "7.5.24",

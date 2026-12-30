@@ -9,7 +9,7 @@ const client = await build({
   banner: { js: `window.__ModuleLoader__.load({ id: ${JSON.stringify(pkg.name)}, factory: (require) => { const module = { exports: {} };` },
   footer: { js: 'return module.exports; }' },
 })
-// 安装向导的 CSS Module 由 DSH 随客户端工厂装卸，不依赖运行时生成的类名。
+// 安装向导和设置行的 CSS Module 由 DSH 随客户端工厂装卸，不依赖运行时生成的类名。
 const [js, css] = ['js', 'css'].map(ext => client.outputFiles.find(file => file.path.endsWith('.' + ext)).text)
 await mkdir('dist', { recursive: true })
 await writeFile('dist/client.js', js + `, meta: () => ({ stylesheets: { 'client.css': { text: () => ${JSON.stringify(css)} } } }) });\n`)
@@ -20,7 +20,10 @@ await Promise.all(['host', 'cli', 'guard'].map(name => build({
   banner: { js: (name === 'cli' ? '#!/usr/bin/env node\n' : '') +
     "import { createRequire as createCjsRequire } from 'node:module'; const require = createCjsRequire(import.meta.url);" },
 })))
-for (const name of ['tar', 'yaml', 'minizlib', 'minipass', '@isaacs/fs-minipass', 'chownr', 'yallist', '@deepseek-ai/dsh-client-ui-plugin-manager']) {
+for (const name of [
+  'tar', 'yaml', 'minizlib', 'minipass', '@isaacs/fs-minipass', 'chownr', 'yallist',
+  '@deepseek-ai/dsh-client-ui-plugin-manager', '@deepseek-ai/dsh-client-ui-settings-general',
+]) {
   const dir = 'node_modules/' + name
   const license = (await readdir(dir)).find(file => /^license(\.md)?$/i.test(file))
   await copyFile(dir + '/' + license, 'dist/LICENSE-' + name.replace('/', '-') + '.txt')
