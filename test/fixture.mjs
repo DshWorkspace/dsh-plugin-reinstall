@@ -21,12 +21,12 @@ export async function fixture(file, marker, options) {
   await create({ cwd, file, gzip: true }, ['package'])
 }
 
-async function pluginFiles(dir, packageName, { version = '1.0.0', dependencies, engines, row = packageName } = {}) {
+async function pluginFiles(dir, packageName, { version = '1.0.0', dependencies, engines, external, row = packageName } = {}) {
   await mkdir(dir, { recursive: true })
   const manifest = {
     name: packageName, version, type: 'module', dependencies, engines,
     exports: { '.': './host.js', './client': './client.js', './package.json': './package.json', './cordis.patch.yml': './cordis.patch.yml' },
-    dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web' } },
+    dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web', external } },
   }
   await writeFile(join(dir, 'package.json'), JSON.stringify(manifest))
   await writeFile(join(dir, 'cordis.patch.yml'), patch([row]))
@@ -61,7 +61,9 @@ async function sample(dir, marker, { packageName = name, fail = false, client = 
             if (!bundles.ok) throw new Error(bundles.error.message)
             return await ctx.get('pluginReinstall').tryReinstall(file, bundles.value, new AbortController().signal)
           }
-          return () => { delete window.tryReinstallFile }
+          // 首次启动快照不会反映热更新，读取当前页面实际使用的模块清单。
+          window.sampleDependencies = () => ctx.get('modules').manifest.modules.find(row => row.id === '${packageName}').external ?? []
+          return () => { delete window.tryReinstallFile; delete window.sampleDependencies }
         })
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: '${packageName}'

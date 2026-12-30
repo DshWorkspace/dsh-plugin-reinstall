@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { localPackage } from './source.js'
 import { backup } from './backup.js'
 import { inspectArchive } from './archive.js'
-import { clientRestartNeeded, componentTarget, stageComponent } from './workspace.js'
+import { componentTarget, stageComponent } from './workspace.js'
 import { backupComponent } from './component-files.js'
 
 /** 回退时重装器自己可能已被卸载。用仍持有写锁的管理器订阅本次命令的日志，
@@ -36,13 +37,49 @@ async function bundleTarget(manager, name, source) {
   return { file, archive, enabled: pkg.enabled }
 }
 
-/** 整包走原生安装器、兼容性检查和脚本审批。单组件不参与依赖解析，也不修改 Profile 清单。 */
+/** 整包走原生安装器、兼容性检查和脚本审批。单组件不运行 pnpm，也不修改 Profile 清单。 */
 async function installBundle(manager, target, source, report) {
   const { archive, enabled, file } = target
   await runPnpm(manager, ['add', file], report, archive.expected)
   const [installed] = await manager.listBundles({ names: [archive.expected.name] })
   if (installed?.error || installed?.source !== source || installed.enabled !== enabled) {
     throw new Error(installed?.error?.code ?? 'Installation changed the profile')
+  }
+}
+
+/** 仅替换 Client 时，DSH 的 rebuilt 会沿用旧 external。Host 已重载时通常已同步。
+ * 仍有差异才在 HMR 队列内复用 DSH 的清单重读和发布流程，不代为停用组件。 */
+async function syncClientModules(ctx, { enabled, name, installed, archive }) {
+  const client = archive.manifest.dsh.client
+  if (!enabled || !client) return true
+  const matches = row => isDeepStrictEqual(row.external ?? [], client.external ?? [])
+  try {
+    const modules = ctx.get('clientModules')
+    const current = () => modules?.graph().entries.find(entry => entry.id === name)
+    const live = current()
+    if (!live) return matches(installed.dsh.client)
+    if (matches(live)) return true
+
+    // 0.3 / 0.4 暂无公开的清单刷新入口。flush 会消费整个队列，不能抢走其他行。
+    const { dirty } = modules
+    if (!(dirty instanceof Set) || dirty.size || typeof modules.flush !== 'function') return false
+    let failed = false
+    dirty.add(name)
+    try {
+      await modules.flush(error => {
+        failed = true
+        ctx.logger?.warn(error)
+      })
+    } finally {
+      // 接口异常时撤销本次标记，保留 DSH 自己排队的新事件。
+      if (!modules.flushQueued) dirty.delete(name)
+    }
+    const updated = current()
+    return !failed && !!updated && matches(updated)
+  } catch (error) {
+    // 文件已核验且原生应用成功，无法确认清单时只提示用户重新启用这一行。
+    ctx.logger?.warn(error)
+    return false
   }
 }
 
@@ -53,6 +90,7 @@ export async function reinstall(ctx, name, source, report, ownerSource, cliSigna
   let failure = 'unchanged'
   let backupPath
   let rebuild
+  let reenable = false
   let target
   const result = await manager.change(async change => {
     cliSignal?.throwIfAborted()
@@ -81,7 +119,9 @@ export async function reinstall(ctx, name, source, report, ownerSource, cliSigna
         report?.({ phase: 'applying' })
         applying = true
         Object.assign(change, await reload())
-        if (component && clientRestartNeeded(manager, target)) change.application = 'restart-required'
+        if (component && !change.restartReason && change.application !== 'restart-required') {
+          reenable = !await syncClientModules(manager.ownerContext, target)
+        }
       } catch (error) {
         try {
           report?.({ phase: 'restoring' })
@@ -120,6 +160,8 @@ export async function reinstall(ctx, name, source, report, ownerSource, cliSigna
   }, { stage: 'install', target: name }, 'install')
   const owner = target?.owner
   if (result.application === 'failed') return { status: failure, message: result.error?.diagnostic ?? result.error?.code, backupPath, rebuild, owner }
-  return { status: result.application === 'restart-required' ? 'restart' : target.enabled ? 'applied' : 'disabled',
-    version: result.version, reason: result.restartReason, owner }
+  let status = target.enabled ? 'applied' : 'disabled'
+  if (result.application === 'restart-required') status = 'restart'
+  else if (reenable) status = 'reenable'
+  return { status, version: result.version, reason: result.restartReason, owner }
 }

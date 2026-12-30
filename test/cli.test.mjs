@@ -62,6 +62,7 @@ test('本地归档按实际包名和 Profile 识别，支持相对路径、file:
   for (const [args, status, expected] of [
     [add('./测试 package.tar.gz', '--offline', '--ignore-scripts'), 'applied', /已更新/],
     [['plugin', '--profile=web', 'add', 'file:' + file], 'disabled', /保持停用/],
+    [add(file), 'reenable', /关闭再开启该组件.*同步客户端依赖/],
     [add('--ignore-scripts', 'file:./测试 package.tar.gz'), 'restart', /重启/],
     [add(pathToFileURL(file).href), 'applied', /已更新/],
   ]) {

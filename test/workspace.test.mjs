@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { create, extract } from 'tar'
 import { reinstall } from '../src/reinstall.js'
 import { componentTarget } from '../src/workspace.js'
@@ -215,17 +216,94 @@ test('资源和外部模块不是改变入口、运行依赖、补丁和加载�
   assert.deepEqual(await readFile(join(target, 'host.js')), before)
 })
 
-test('客户端外部模块变化后根据实际加载的依赖图判断是否要重启，停用行保持停用', async t => {
-  for (const [state, expected] of [
-    ['unknown', 'restart'], ['stale', 'restart'], ['current', 'applied'], ['disabled', 'disabled'],
+test('新增依赖按组件位置解析，可复用组合包内满足版本范围的传递依赖，保留原声明和共享文件', async t => {
+  const { dir, root, target, resolver, repack, update } = await profile(t)
+  const name = '@shared/schema'
+  const library = join(root, 'node_modules', name)
+  await mkdir(library, { recursive: true })
+  const json = join(library, 'package.json')
+  await writeFile(json, JSON.stringify({ name, version: '3.20.2' }))
+  const files = [json, join(dir, 'package.json'), join(root, 'package.json'), join(dir, 'original.tgz')]
+  const snapshot = () => Promise.all(files.map(file => readFile(file)))
+  const original = await snapshot()
+  const componentJson = join(target, 'package.json')
+  const next = JSON.parse(await readFile(componentJson))
+  next.dependencies = { existing: '^1.0.0' }
+  await writeFile(componentJson, JSON.stringify(next))
+  const lookup = resolver.packageOf
+  const calls = []
+  resolver.packageOf = (id, parent) => {
+    if (id === component) return lookup()
+    calls.push([id, parent])
+    return { name, dir: library, version: '3.19.0' }
+  }
+  next.dependencies[name] = '~3.20.1'
+  await repack(next)
+  const result = await update()
+  assert.equal(result.status, 'applied', result.message)
+  assert.deepEqual(calls, [[name, pathToFileURL(componentJson).href]])
+  assert.deepEqual(JSON.parse(await readFile(componentJson)), next)
+  assert.deepEqual(await snapshot(), original)
+  for (const dependencies of [{ existing: '^1.0.0' }, { ...next.dependencies, [name]: '^3.20.0' }]) {
+    await repack({ ...next, dependencies })
+    assert.equal((await update()).status, 'unchanged')
+  }
+  assert.deepEqual(JSON.parse(await readFile(componentJson)), next)
+})
+
+test('新增依赖不能借用外部包、同名别名或不匹配的版本，也不能绕过更近的实际解析结果', async t => {
+  const { dir, root, target, resolver, repack, update } = await profile(t)
+  const library = join(root, 'node_modules/runtime')
+  const nested = join(target, 'node_modules/runtime')
+  const outside = join(dir, 'node_modules/runtime')
+  const linked = join(root, 'node_modules/linked')
+  for (const path of [library, nested, outside]) {
+    await mkdir(path, { recursive: true })
+    await writeFile(join(path, 'package.json'), JSON.stringify({ name: 'runtime', version: path === nested ? '1.0.0' : '2.1.0' }))
+  }
+  await symlink(outside, linked, 'dir')
+  const before = await readFile(join(target, 'package.json'))
+  const host = await readFile(join(target, 'host.js'))
+  const lookup = resolver.packageOf
+  for (const [resolved, spec, name = 'runtime'] of [
+    [undefined, '^2'], [outside, '^2'], [linked, '^2'], [nested, '^2'], [library, '^1'],
+    [library, '^2', 'renamed'], [library, 'latest'], [library, 'file:../runtime'], [library, ''], [library, 2],
+  ]) {
+    resolver.packageOf = id => id === component ? lookup() : resolved && { name: id, dir: resolved, version: '2.1.0' }
+    await repack({ ...JSON.parse(before), dependencies: { [name]: spec } })
+    const result = await update()
+    assert.equal(result.status, 'unchanged', JSON.stringify({ resolved, spec, name }))
+    assert.equal(result.rebuild, true)
+    assert.match(result.message, new RegExp(name))
+  }
+  assert.deepEqual(await readFile(join(target, 'package.json')), before)
+  assert.deepEqual(await readFile(join(target, 'host.js')), host)
+})
+
+test('热更新后只刷新仍过期的客户端清单，无法同步时提示单独关开，保留原生重启要求', async t => {
+  for (const [state, expected, refresh = false] of [
+    ['unknown', 'reenable'], ['unavailable', 'reenable'], ['busy', 'reenable'],
+    ['stale', 'reenable', true], ['throw', 'reenable', true], ['error', 'reenable', true],
+    ['sync', 'applied', true], ['current', 'applied'], ['disabled', 'disabled'], ['restart', 'restart'],
   ]) {
     const { manager, resolver, owner, target, file, update, repack } = await profile(t)
     const manifest = JSON.parse(await readFile(join(target, 'package.json')))
     manifest.dsh.client.external = ['react-dom']
     await repack(manifest)
     let applied = false
+    let refreshed = false
+    let external = []
+    const pending = state === 'busy' ? ['other'] : []
     const clientModules = {
-      graph: () => ({ entries: [{ id: component, external: applied && state === 'current' ? ['react-dom'] : [] }] }),
+      graph: () => ({ entries: [{ id: component, external }] }),
+      dirty: new Set(pending),
+      flush: state === 'unavailable' ? undefined : function (onError) {
+        refreshed = [applied, ...this.dirty]
+        if (state === 'throw') throw new Error('flush failed')
+        this.dirty.clear()
+        if (state === 'error') onError(new Error('invalid graph'))
+        if (state === 'sync') external = ['react-dom']
+      },
     }
     manager.ownerContext.get = key => {
       if (key === 'pluginPackages') return resolver
@@ -235,10 +313,14 @@ test('客户端外部模块变化后根据实际加载的依赖图判断是否�
     manager.publishAndReload = ids => {
       assert.deepEqual(ids, state === 'disabled' ? [] : [component])
       applied = true
-      return {}
+      if (state === 'current') external = ['react-dom']
+      return state === 'restart' ? { restartReason: 'package-moved' } : {}
     }
     const result = await update()
     assert.equal(result.status, expected, state)
+    assert.deepEqual(refreshed, refresh ? [true, component] : false, state)
+    assert.deepEqual([...clientModules.dirty], pending, state)
+    assert.equal(result.reason, state === 'restart' ? 'package-moved' : undefined)
     assert.deepEqual(JSON.parse(await readFile(join(target, 'package.json'))).dsh, manifest.dsh)
     assert.deepEqual(await readFile(join(target, 'client.js')), await readFile(join(file + '.contents/package', 'client.js')))
   }

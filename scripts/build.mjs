@@ -21,7 +21,7 @@ await Promise.all(['host', 'cli', 'guard'].map(name => build({
     "import { createRequire as createCjsRequire } from 'node:module'; const require = createCjsRequire(import.meta.url);" },
 })))
 for (const name of [
-  'tar', 'yaml', 'minizlib', 'minipass', '@isaacs/fs-minipass', 'chownr', 'yallist',
+  'tar', 'yaml', 'semver', 'minizlib', 'minipass', '@isaacs/fs-minipass', 'chownr', 'yallist',
   '@deepseek-ai/dsh-client-ui-plugin-manager', '@deepseek-ai/dsh-client-ui-settings-general',
 ]) {
   const dir = 'node_modules/' + name

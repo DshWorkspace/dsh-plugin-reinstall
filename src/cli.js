@@ -45,6 +45,7 @@ async function checkProfile(dir, profile) {
 const messages = {
   applied: '组件已更新',
   disabled: '组件已更新，保持停用',
+  reenable: '组件已更新，请关闭再开启该组件以同步客户端依赖',
   restart: '组件已更新，重启 DSH 后生效',
   unchanged: '原安装未改动',
   restored: '更新失败，已恢复原安装',
@@ -56,7 +57,7 @@ const messages = {
 function report(name, result) {
   const title = messages[result.status] ?? '无法确认更新结果，请核对安装状态'
   const summary = [result.owner, name, title].filter(Boolean).join(' · ')
-  if (['applied', 'disabled', 'restart'].includes(result.status)) {
+  if (['applied', 'disabled', 'reenable', 'restart'].includes(result.status)) {
     console.log(summary)
     return
   }

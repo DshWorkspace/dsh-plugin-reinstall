@@ -1,4 +1,5 @@
 import { readFile, realpath, stat } from 'node:fs/promises'
+import { isBuiltin } from 'node:module'
 import { homedir } from 'node:os'
 import { isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -103,14 +104,44 @@ export async function componentTarget(ctx, source, ownerSource, name, fromCli = 
     }
     enabled = row.enabled
   }
-  return { ...match, name: id, file, archive, enabled }
+  return { ...match, name: id, file, archive, enabled, resolver }
 }
 
 // 独立包的构建脚本、文档和开发依赖不参与总包的运行时解析。
 const runtimeFields = [
-  'dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'bundleDependencies',
+  'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'bundleDependencies',
   'bundledDependencies', 'engines', 'os', 'cpu', 'libc', 'type', 'main', 'imports', 'bin',
 ]
+
+/** 总包可能已经带有其他组件用到的传递依赖。按目标组件的实际解析顺序核对，
+ * 不能跳过较近的旧版本，也不能借用 Profile 顶层或 DSH 自带的同名包。 */
+async function checkDependencies({ installed, archive, resolver, target, dir }) {
+  const { dependencies: before = {} } = installed
+  const { dependencies: after = {} } = archive.manifest
+  if (isDeepStrictEqual(before, after)) return
+  if (!after || typeof after !== 'object' || Array.isArray(after)) throw new Error('Invalid package.json dependencies')
+  for (const [name, spec] of Object.entries(before)) {
+    if (after[name] !== spec) throw new Error('Changed dependency — ' + name)
+  }
+  const parent = pathToFileURL(join(target, 'package.json')).href
+  const modules = join(dir, 'node_modules') + sep
+  const { default: satisfies } = await import('semver/functions/satisfies.js')
+  for (const [name, spec] of Object.entries(after)) {
+    if (Object.hasOwn(before, name)) continue
+    if (!packageName.test(name) || isBuiltin(name) || name === installed.name || typeof spec !== 'string' || !spec.trim()) {
+      throw new Error('Invalid dependency — ' + name)
+    }
+    const pkg = resolver.packageOf(name, parent)
+    if (!pkg || !pkg.dir.startsWith(modules) || !(await realpath(join(pkg.dir, 'package.json'))).startsWith(modules)) {
+      throw new Error('Dependency not bundled — ' + name + '@' + spec)
+    }
+    // DSH 缓存的包信息可能早于当前安装，使用磁盘清单核对身份和版本。
+    const actual = await manifestAt(pkg.dir)
+    if (actual.name !== name || !satisfies(actual.version, spec)) {
+      throw new Error('Incompatible dependency — expected ' + name + '@' + spec + ', found ' + actual.name + '@' + actual.version)
+    }
+  }
+}
 
 /** DSH 直接读取语言 JSON 和图标。只有包内的静态资源映射可忽略，保留代码及条件导出。 */
 function moduleExports(exports) {
@@ -130,17 +161,6 @@ function clientOptions(dsh) {
   return { ...dsh, client }
 }
 
-/** Client 脚本热替换时，Host 可能仍然发布旧的 external 列表。保留新文件，提示重启以更新依赖图。 */
-export function clientRestartNeeded(manager, component) {
-  const { enabled, installed, archive } = component
-  const client = archive.manifest.dsh.client
-  if (!enabled || !client) return false
-  const graph = manager.ownerContext.get('clientModules')?.graph()
-  const live = graph?.entries.find(entry => entry.id === installed.name)
-  const external = live ? live.external : installed.dsh.client.external
-  return !isDeepStrictEqual(external ?? [], client.external ?? [])
-}
-
 /** 总包固化了加载方式和插件行。按 YAML 语义核对原单行补丁，允许总包单独配置默认开关。 */
 export async function stageComponent(component, staged) {
   const { installed, archive } = component
@@ -148,6 +168,7 @@ export async function stageComponent(component, staged) {
   for (const key of runtimeFields) {
     if (!isDeepStrictEqual(installed[key], next[key])) throw new Error('Changed package.json field — ' + key)
   }
+  await checkDependencies(component)
   if (!isDeepStrictEqual(moduleExports(installed.exports), moduleExports(next.exports))) {
     throw new Error('Changed package.json field — exports')
   }
